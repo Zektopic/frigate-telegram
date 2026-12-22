@@ -57,7 +57,7 @@ Key variables:
 
 ## Build & Run
 
-### Local (Go 1.23+)
+### Local (Go version: see `go.mod`)
 ```bash
 go build .
 REDIS_ADDR=localhost:6379 TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=... ./frigate-telegram
@@ -91,7 +91,7 @@ docker compose -f docker-compose.dev.yml up -d
 
 1. **`config.New()` creates a new struct every call** — it re-reads all env vars. This is intentional for runtime config changes but means it's called frequently throughout the codebase (even inside loops). Don't cache it globally without understanding this trade-off.
 
-2. **`ErrorSend` / `WarnSend` do not halt execution** — they log + send a Telegram message but return normally. Every caller MUST handle its own early return after an error; the functions won't stop the control flow. **Note:** Both functions are throttled — Telegram messages are rate-limited to 1 per 15 minutes per level to avoid chat flooding. Errors are always logged locally regardless of throttle state.
+2. **`ErrorSend` / `WarnSend` do not halt execution** — they log + send a Telegram message but return normally. Every caller handles its own early return after an error. **Note:** Both functions are throttled — Telegram messages are rate-limited to 1 per 15 minutes per level to avoid chat flooding. Errors are always logged locally regardless of throttle state.
 
 3. **The `GetStateSendEvent` / `SetStateSendEvent` naming is inverted**: `SetStateSendEvent(true)` means **stop** sending. `GetStateSendEvent()` returns `true` when the stop key is **not** set (i.e., sending is active). This double inversion works but is confusing — see the Redis key name `FrigateTelegramStopSendEventMessage` for the original intent.
 
