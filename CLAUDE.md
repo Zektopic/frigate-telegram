@@ -35,6 +35,10 @@ internal/
 3. `SendMessageEvent(ctx, event, bot)` (in a worker) → download media (thumbnail via HTTP, or base64 if the event has one; clip with retries; preview), build `MediaGroupConfig`, send via Telegram bot with retries
 4. Redis key `{EventID}` with TTL tracks seen events; `Finished` = skip
 
+## Documentation
+
+User and contributor guides live in `docs/*.md`, next to the generated Swagger package. Update them, `.env.example` and the README together with any behaviour or setting change.
+
 ## Configuration
 
 **All configuration is via environment variables.** See `internal/config/config.go:New()` for defaults.
@@ -97,7 +101,7 @@ docker compose -f docker-compose.dev.yml up -d
 
 4. **Media files go to `/tmp`** — the Docker Compose mounts a tmpfs there. Every file (thumbnail, clip, preview) is a unique `os.CreateTemp` file; never build a path from the event ID, which comes from Frigate's API. Files are cleaned up after sending.
 
-5. **Telegram media group limit** — clips > 50 MB are skipped (Telegram limit).
+5. **Telegram upload limit** — clips > 50 MB are re-encoded with ffmpeg (`fitClipToUploadLimit`). Only the amd64 image has ffmpeg; elsewhere such a clip is left out and the caption says why.
 
 6. **Event dedup** — events are tracked in Redis by their Frigate event ID. An event in `Finished` state is skipped. Events that are queued or being sent are tracked in memory (`queuedEvents`), so a slow send is never picked up twice. `InProgress` / `InWork` values are only written by older versions; `CheckEvent` still understands them.
 
@@ -121,7 +125,7 @@ docker compose -f docker-compose.dev.yml up -d
 
 ## Production Deployment
 
-The production instance runs at `/home/manu/frigate-telegram` with:
+The production instance runs with:
 - Docker Compose with host networking
 - `.env` file with secrets (gitignored)
 - Redis data persisted at `/mnt/docker/redis/data`
