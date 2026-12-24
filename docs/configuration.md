@@ -47,6 +47,13 @@ limit. If more events than this start between two polls, the oldest ones are nev
 of 100 leaves plenty of room, and events that were already sent cost only one Redis lookup. If
 Telegram can't be reached for hours on a busy system, a higher limit lets the bot catch up on more.
 
+## Destinations
+
+| Variable | Default | Compose | Description |
+|---|---|---|---|
+| `TELEGRAM_ENABLE` | `true` | yes | `false` runs without Telegram, for a WhatsApp-only instance. The token and chat ID are then not needed |
+| `WHATSAPP_ENABLE` | `false` | yes | Also send alerts to WhatsApp. All `WHATSAPP_` settings are in the [WhatsApp guide](whatsapp.md#settings) |
+
 ## Message content
 
 | Variable | Default | Compose | Description |

@@ -12,6 +12,8 @@ internal/
   config/config.go                — env-var → Config struct (no files, no CLI flags)
   frigate/frigate.go              — HTTP client for Frigate API + event queue/sending
   frigate/failures.go             — growing retry delay for events that could not be sent
+  frigate/whatsapp.go             — optional WhatsApp destination: limits, snapshot, clip conversion
+  whatsapp/client.go              — client for the GOWA gateway (unofficial WhatsApp API)
   frigate/filter.go               — camera/label/zone filters and the startup lookback
   redis/redis.go                  — Redis client: stop/mute flags + event dedup TTL
   restapi/restapi.go              — Gin HTTP server: /api/v1/{ping,stop,resume,mute,unmute,status}
@@ -120,6 +122,8 @@ docker compose -f docker-compose.dev.yml up -d
 10. **Graceful shutdown** — SIGINT/SIGTERM triggers context cancellation, cleanly stopping the main loop and NotifyEvents watchdog. A shutdown message is sent to Telegram. The loops' sleeps and the Frigate requests honour the context, so shutdown finishes within Docker's 10s stop timeout even with a long `SLEEP_TIME`.
 
 11. **Clip downloads** — Frigate builds `clip.mp4` from recording segments on request and streams it while ffmpeg runs, so a download can be slow or fail until the segments are saved. `SaveClip` retries for `CLIP_RETRY_TIMEOUT` seconds, each attempt with a `MEDIA_DOWNLOAD_TIMEOUT` timeout (the 60s API timeout is too short). Media goes to unique `os.CreateTemp` files. If the clip still can't be attached, the caption says why.
+
+12. **WhatsApp is separate from Telegram** — `whatsapp.go` uses the same events and queue code but its own Redis keys (`WhatsApp_` prefix), filters and limits. The limits exist because the unofficial gateway risks an account ban; don't remove them or send in parallel. `bot` is nil when `TELEGRAM_ENABLE=false`.
 
 ## Security
 

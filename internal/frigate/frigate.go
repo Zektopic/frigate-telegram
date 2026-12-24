@@ -65,6 +65,9 @@ const clipDownloadMaxSize = 512 * 1024 * 1024
 // clipCompressTimeout bounds one ffmpeg re-encode of an oversized clip.
 const clipCompressTimeout = 5 * time.Minute
 
+// errNoFFmpeg means this image has no ffmpeg.
+var errNoFFmpeg = errors.New("ffmpeg not found")
+
 // ffmpegSlot is held while ffmpeg runs.
 var ffmpegSlot = make(chan struct{}, 1)
 
@@ -99,6 +102,7 @@ var photoQueue = make(chan eventJob, 100)
 // sent and only the video is left.
 type eventJob struct {
 	event          EventStruct
+	queueID        string
 	photoMessageID int
 }
 
@@ -192,7 +196,7 @@ func GetTagList(subLabel interface{}) []string {
 func ErrorSend(TextError string, bot *tgbotapi.BotAPI, EventID string) {
 	log.Error.Println(TextError + "\nEventID: " + EventID)
 	// Throttle Telegram error notifications to avoid flooding the chat
-	if !throttleErrorSend() {
+	if bot == nil || !throttleErrorSend() {
 		return
 	}
 	conf := config.New()
@@ -205,7 +209,7 @@ func ErrorSend(TextError string, bot *tgbotapi.BotAPI, EventID string) {
 func WarnSend(TextError string, bot *tgbotapi.BotAPI, EventID string) {
 	log.Warn.Println(TextError + "\nEventID: " + EventID)
 	// Throttle Telegram warning notifications to avoid flooding the chat
-	if !throttleWarnSend() {
+	if bot == nil || !throttleWarnSend() {
 		return
 	}
 	conf := config.New()
@@ -354,12 +358,22 @@ func GetEvents(ctx context.Context, FrigateURL string, bot *tgbotapi.BotAPI, Set
 	return events
 }
 
-// SaveClip downloads the event clip to /tmp. Frigate builds clips from
+// SaveClip downloads the event clip to /tmp and makes it fit Telegram's upload
+// limit. On failure it returns "" and a short reason to show in the caption.
+func SaveClip(ctx context.Context, EventID string) (string, string) {
+	path, reason := DownloadClip(ctx, EventID)
+	if path == "" {
+		return "", reason
+	}
+	return fitClipToUploadLimit(ctx, path, EventID)
+}
+
+// DownloadClip downloads the event clip to /tmp. Frigate builds clips from
 // recording segments on request, which is slow on weaker hardware and fails
 // until the segments are saved, so failed or empty downloads are retried with
 // backoff for up to CLIP_RETRY_TIMEOUT seconds. On failure it returns "" and a
-// short reason to show in the message caption.
-func SaveClip(ctx context.Context, EventID string) (string, string) {
+// short reason.
+func DownloadClip(ctx context.Context, EventID string) (string, string) {
 	// Get config
 	conf := config.New()
 
@@ -372,7 +386,7 @@ func SaveClip(ctx context.Context, EventID string) (string, string) {
 		log.Debug.Printf("Downloading clip from URL: %s (attempt %d)", ClipURL, attempt)
 		filename, err := downloadMedia(ctx, conf, ClipURL, EventID+"-*.mp4", clipDownloadMaxSize)
 		if err == nil {
-			return fitClipToUploadLimit(ctx, filename, EventID)
+			return filename, ""
 		}
 		if errors.Is(err, errMediaTooLarge) {
 			return "", "larger than the 512 MB download limit"
@@ -430,7 +444,7 @@ func fitClipToUploadLimit(ctx context.Context, path string, eventID string) (str
 func compressClip(ctx context.Context, inputPath string, eventID string) (string, error) {
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		return "", fmt.Errorf("ffmpeg not found: %w", err)
+		return "", fmt.Errorf("%w: %w", errNoFFmpeg, err)
 	}
 
 	// Frigate usually runs on the same machine and needs the CPU more than a
@@ -461,7 +475,7 @@ func compressClip(ctx context.Context, inputPath string, eventID string) (string
 		"-i", inputPath,
 		"-filter_threads", threads,
 		"-vf", "scale=-2:min(720\\,ih)",
-		"-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-threads", threads,
+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p", "-threads", threads,
 		"-c:a", "aac", "-b:a", "96k",
 		"-movflags", "+faststart",
 		outputPath,
@@ -938,14 +952,20 @@ func isEventQueued(EventID string) bool {
 // enqueue hands an event to the workers of a queue. If the queue is full the
 // event is left out and picked up again by a later poll.
 func enqueue(queue chan eventJob, job eventJob) {
+	enqueueAs(queue, job.event.ID, job)
+}
+
+// enqueueAs is enqueue with an explicit ID to track the event under.
+func enqueueAs(queue chan eventJob, id string, job eventJob) {
+	job.queueID = id
 	queuedEventsMu.Lock()
 	defer queuedEventsMu.Unlock()
 	select {
 	case queue <- job:
-		queuedEvents[job.event.ID] = struct{}{}
-		log.Debug.Printf("Queued event %s (%d waiting)", job.event.ID, len(queue))
+		queuedEvents[id] = struct{}{}
+		log.Debug.Printf("Queued event %s (%d waiting)", id, len(queue))
 	default:
-		log.Warn.Printf("Event queue is full, event %s will be retried on the next poll", job.event.ID)
+		log.Warn.Printf("Event queue is full, event %s will be retried on the next poll", id)
 	}
 }
 
@@ -972,7 +992,7 @@ func runWorker(ctx context.Context, queue chan eventJob, send func(eventJob)) {
 		case job := <-queue:
 			send(job)
 			queuedEventsMu.Lock()
-			delete(queuedEvents, job.event.ID)
+			delete(queuedEvents, job.queueID)
 			queuedEventsMu.Unlock()
 		}
 	}

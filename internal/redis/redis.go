@@ -212,6 +212,43 @@ func CheckEvent(EventID string) bool {
 	return ok && !state.Done && state.PhotoMessageID == 0
 }
 
+// SetCooldown starts a cooldown. A duration of 0 does nothing.
+func SetCooldown(key string, d time.Duration) {
+	if d > 0 {
+		AddNewEvent(key, "1", d)
+	}
+}
+
+// InCooldown reports whether a cooldown is running.
+func InCooldown(key string) bool {
+	return flagSet(key)
+}
+
+// CountInHour adds one to the counter of an hour.
+func CountInHour(key string) {
+	pipe := rdb.TxPipeline()
+	pipe.Incr(ctx, key)
+	pipe.Expire(ctx, key, 2*time.Hour)
+	if _, err := pipe.Exec(ctx); err != nil {
+		log.Error.Println("CountInHour: " + err.Error())
+		recordRedisFailure()
+		return
+	}
+	recordRedisSuccess()
+}
+
+// HourCount returns the counter of an hour.
+func HourCount(key string) int {
+	count, err := rdb.Get(ctx, key).Int()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		log.Error.Println("HourCount: " + err.Error())
+		recordRedisFailure()
+		return 0
+	}
+	recordRedisSuccess()
+	return count
+}
+
 // UseClient replaces the Redis client, so tests can run against another server.
 func UseClient(client *redis.Client) (restore func()) {
 	old := rdb

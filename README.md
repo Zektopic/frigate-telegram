@@ -5,7 +5,8 @@
 [![Go Report Card](https://goreportcard.com/badge/github.com/Zektopic/frigate-telegram)](https://goreportcard.com/report/Zektopic/frigate-telegram)
 
 Sends [Frigate NVR](https://frigate.video/) detection events to a Telegram chat, with the
-thumbnail, the video clip and a short preview. You choose which cameras, labels and zones are
+thumbnail, the video clip and a short preview. [WhatsApp](docs/whatsapp.md) is available as an
+optional, unofficial second destination. You choose which cameras, labels and zones are
 forwarded, and you can pause or mute alerts from the chat or over a REST API.
 
 It is one static Go binary plus Redis. It needs no Home Assistant, no MQTT broker and no inbound
@@ -60,6 +61,7 @@ The [architecture guide](docs/architecture.md) covers each step in detail.
 | Area | What you get |
 |---|---|
 | **Alerts** | Photo as soon as an event ends, then the clip and preview as a reply, or everything as one album. Full or one-line format. Optional text alert as soon as an event starts |
+| **WhatsApp** | Optional. Own filters, cooldown and hourly limit, and clips every phone can play. Uses an unofficial gateway, so [read the risks first](docs/whatsapp.md) |
 | **Filtering** | Include and exclude lists for cameras, labels and zones |
 | **Control** | Pause, resume, mute and unmute from Telegram or over HTTP |
 | **Large clips** | Clips over 50 MB are re-encoded to 720p H.264 (amd64 image) |
@@ -128,6 +130,7 @@ Send these in the configured chat, or call the [REST API](docs/api.md):
 | [Architecture](docs/architecture.md) | Understand components, the event lifecycle, state and failure handling |
 | [Configuration](docs/configuration.md) | Look up every environment variable, filter rules and tuning advice |
 | [Deployment](docs/deployment.md) | Install, upgrade, roll back, run on ARM or without host networking |
+| [WhatsApp](docs/whatsapp.md) | Send alerts to WhatsApp, and understand the risks |
 | [REST API](docs/api.md) | Control the bot from scripts and dashboards |
 | [Operations](docs/operations.md) | Monitor, troubleshoot and tune a running instance |
 | [Development](docs/development.md) | Build, test and contribute |
@@ -139,6 +142,7 @@ main.go                  Startup, polling loop, graceful shutdown
 internal/config/         Environment variables and startup validation
 internal/frigate/        Frigate client, filters, event queue, media handling
 internal/telegram/       Telegram client (token redaction) and chat commands
+internal/whatsapp/       Client for the WhatsApp gateway
 internal/redis/          Sent-event history, pause and mute state, circuit breaker
 internal/restapi/        HTTP control API and Swagger UI
 internal/log/            Leveled loggers

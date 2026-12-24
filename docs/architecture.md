@@ -70,7 +70,8 @@ flowchart LR
 | Main loop | `main()` | Always |
 | Event workers | `frigate.StartEventWorkers` | Always, `EVENT_WORKERS` of them |
 | Photo worker | `frigate.StartEventWorkers` | Always, one. Photos never wait for a clip download |
-| Command handler | `telegram.ChatBot` | Always |
+| Command handler | `telegram.ChatBot` | `TELEGRAM_ENABLE=true` |
+| WhatsApp worker | `frigate.WhatsApp` | `WHATSAPP_ENABLE=true`, one |
 | Text alert loop | `frigate.NotifyEvents` | `SEND_TEXT_EVENT=true` |
 | REST API | `restapi.RunServer` | `REST_API_ENABLE=true` |
 
@@ -79,6 +80,7 @@ flowchart LR
 | `internal/config` | Reads environment variables into a `Config` and validates it at startup |
 | `internal/frigate` | Polling, filtering, the queue, media download and compression, sending |
 | `internal/telegram` | Telegram client that removes the token from errors, and the chat commands |
+| `internal/whatsapp` | Client for the optional [WhatsApp gateway](whatsapp.md) |
 | `internal/redis` | Sent-event history, pause and mute flags, circuit breaker |
 | `internal/restapi` | Gin server, API key check, Swagger UI |
 | `internal/log` | `Debug`, `Info`, `Warn`, `Error` and `Trace` loggers |
@@ -179,6 +181,9 @@ segments are only on disk some seconds after the event ends.
 | `<event id>` | `PhotoSent:<message id>` | `REDIS_TTL` | Photo was sent, the video still has to follow |
 | `<event id>` | `Finished` | `REDIS_TTL` | Event was handled, don't send it again |
 | `WatchDog_<event id>` | `Finished` | `REDIS_TTL` | Text alert was sent for this event |
+| `WhatsApp_<event id>` | as above | `REDIS_TTL` | The same for WhatsApp, independent of Telegram |
+| `WhatsApp_Cooldown_<camera>_<label>` | `1` | `WHATSAPP_COOLDOWN` | Recently reported on WhatsApp |
+| `WhatsApp_Hour_<hour>` | counter | 2 hours | WhatsApp alerts sent in this hour |
 | `FrigateTelegramStopSendEventMessage` | `1` | none | Alerts are paused |
 | `FrigateTelegramMuteEventMessage` | `1` | none | Alerts are sent silently |
 

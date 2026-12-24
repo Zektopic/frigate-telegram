@@ -32,6 +32,17 @@ func newEventFilter(conf *config.Config) eventFilter {
 	}
 }
 
+func newWhatsAppFilter(conf *config.Config) eventFilter {
+	return eventFilter{
+		includeCamera: conf.WhatsAppIncludeCamera,
+		excludeCamera: conf.WhatsAppExcludeCamera,
+		includeLabel:  conf.WhatsAppIncludeLabel,
+		excludeLabel:  conf.WhatsAppExcludeLabel,
+		includeZone:   normalizeZones(conf.WhatsAppIncludeZone),
+		excludeZone:   normalizeZones(conf.WhatsAppExcludeZone),
+	}
+}
+
 func normalizeZones(zones []string) []string {
 	normalized := make([]string, len(zones))
 	for i, zone := range zones {

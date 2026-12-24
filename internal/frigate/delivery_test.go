@@ -26,7 +26,7 @@ func pollAndSend(events EventsStruct, bot *tgbotapi.BotAPI) {
 			return
 		}
 		queuedEventsMu.Lock()
-		delete(queuedEvents, job.event.ID)
+		delete(queuedEvents, job.queueID)
 		queuedEventsMu.Unlock()
 	}
 }

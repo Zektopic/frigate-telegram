@@ -28,6 +28,7 @@ golangci-lint run
 | `internal/frigate/delivery_test.go` | Photo and video steps, outages, rejected messages |
 | `internal/frigate/filter_test.go` | Filters and the startup lookback |
 | `internal/redis/redis_test.go` | Circuit breaker and event state, with an in-memory Redis |
+| `internal/frigate/whatsapp_test.go`, `internal/whatsapp/client_test.go` | WhatsApp steps, limits, conversion and gateway errors, with a fake gateway |
 | `internal/telegram/client_test.go` | Bot token redaction |
 | `internal/restapi/restapi_test.go` | API key check |
 

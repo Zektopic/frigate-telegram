@@ -1,0 +1,94 @@
+---
+# WhatsApp gateway, and optionally a separate WhatsApp-only instance of the bot.
+#
+#   Gateway for an existing instance (set WHATSAPP_ENABLE=true there):
+#     docker compose -f docker-compose.whatsapp.yml up -d gateway
+#   Gateway plus a separate instance that doesn't touch the Telegram one:
+#     docker compose -f docker-compose.whatsapp.yml up -d --build
+#
+# Both need WHATSAPP_API_PASSWORD in .env. See docs/whatsapp.md.
+name: frigate-whatsapp
+
+services:
+  gateway:
+    # Unofficial WhatsApp gateway, see docs/whatsapp.md. Pinned: update it on
+    # purpose, not by accident.
+    image: aldinokemal2104/go-whatsapp-web-multidevice:v10.9.0@sha256:6e0f8cdf62596cfa805449dca3e90175cb94d99256f448510e8ddf823269523c
+    command: ["rest"]
+    restart: always
+    ports:
+      # The dashboard controls the linked account: keep it off the network.
+      - "127.0.0.1:${WHATSAPP_GATEWAY_PORT:-3100}:3000"
+    environment:
+      APP_BASIC_AUTH: ${WHATSAPP_API_USER:-frigate}:${WHATSAPP_API_PASSWORD:?set WHATSAPP_API_PASSWORD in .env}
+      APP_OS: Frigate
+      APP_STATICS_REQUIRE_AUTH: "true"
+      MCP_ENABLED: "false"
+      WHATSAPP_AUTO_DOWNLOAD_MEDIA: "false"
+    volumes:
+      - whatsapp-storages:/app/storages
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--save", "900", "1", "--save", "60", "100"]
+    restart: always
+    volumes:
+      - redis-data:/data
+
+  bot:
+    build:
+      context: .
+      dockerfile: docker/amd64/Dockerfile
+    restart: always
+    depends_on: [gateway, redis]
+    # Frigate runs on the host; clips are converted here, so leave it some CPU.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    cpus: 2
+    environment:
+      TELEGRAM_ENABLE: "false"
+      WHATSAPP_ENABLE: "true"
+      WHATSAPP_API_URL: http://gateway:3000
+      WHATSAPP_API_USER: ${WHATSAPP_API_USER:-frigate}
+      WHATSAPP_API_PASSWORD: ${WHATSAPP_API_PASSWORD:-}
+      WHATSAPP_DEVICE_ID: ${WHATSAPP_DEVICE_ID:-frigate}
+      WHATSAPP_RECIPIENT: ${WHATSAPP_RECIPIENT:-}
+      WHATSAPP_INCLUDE_CLIP: ${WHATSAPP_INCLUDE_CLIP:-true}
+      WHATSAPP_MAX_CLIP_MB: ${WHATSAPP_MAX_CLIP_MB:-16}
+      WHATSAPP_COOLDOWN: ${WHATSAPP_COOLDOWN:-300}
+      WHATSAPP_MAX_PER_HOUR: ${WHATSAPP_MAX_PER_HOUR:-20}
+      WHATSAPP_MAX_AGE: ${WHATSAPP_MAX_AGE:-900}
+      WHATSAPP_INCLUDE_CAMERA: ${WHATSAPP_INCLUDE_CAMERA:-All}
+      WHATSAPP_EXCLUDE_CAMERA: ${WHATSAPP_EXCLUDE_CAMERA:-None}
+      WHATSAPP_INCLUDE_LABEL: ${WHATSAPP_INCLUDE_LABEL:-All}
+      WHATSAPP_EXCLUDE_LABEL: ${WHATSAPP_EXCLUDE_LABEL:-None}
+      WHATSAPP_INCLUDE_ZONE: ${WHATSAPP_INCLUDE_ZONE:-All}
+      WHATSAPP_EXCLUDE_ZONE: ${WHATSAPP_EXCLUDE_ZONE:-None}
+      FRIGATE_URL: ${WHATSAPP_FRIGATE_URL:-http://host.docker.internal:5000}
+      FRIGATE_EXTERNAL_URL: ${FRIGATE_EXTERNAL_URL:-http://localhost:5000}
+      FRIGATE_EVENT_LIMIT: ${FRIGATE_EVENT_LIMIT:-100}
+      SLEEP_TIME: ${SLEEP_TIME:-30}
+      TIME_WAIT_SAVE: ${TIME_WAIT_SAVE:-30}
+      FFMPEG_THREADS: ${FFMPEG_THREADS:-1}
+      REDIS_ADDR: redis:6379
+      TZ: ${TZ:-UTC}
+      DEBUG: ${DEBUG:-false}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    volumes:
+      - type: tmpfs
+        target: /tmp
+        tmpfs:
+          size: 1000000000
+
+volumes:
+  whatsapp-storages:
+  redis-data:
