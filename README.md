@@ -48,10 +48,10 @@ flowchart LR
 
 1. The bot asks Frigate for recent events every `SLEEP_TIME` seconds.
 2. Events that pass your filters, have ended and were not sent before go into a queue.
-3. A worker downloads the thumbnail, clip and preview. Clips over Telegram's 50 MB limit are
-   re-encoded with ffmpeg.
-4. Everything is sent as one Telegram album, and the event ID is stored in Redis so it is never
-   sent twice.
+3. The photo is sent right away with the camera, label, times and score.
+4. When Frigate has built the clip, it follows as a silent reply. Clips over Telegram's 50 MB limit
+   are re-encoded with ffmpeg.
+5. The event ID is stored in Redis, so an event is never sent twice.
 
 The [architecture guide](docs/architecture.md) covers each step in detail.
 
@@ -59,11 +59,11 @@ The [architecture guide](docs/architecture.md) covers each step in detail.
 
 | Area | What you get |
 |---|---|
-| **Alerts** | Thumbnail, clip and preview in one message, in a full or one-line format. Optional text alert as soon as an event starts |
+| **Alerts** | Photo as soon as an event ends, then the clip and preview as a reply, or everything as one album. Full or one-line format. Optional text alert as soon as an event starts |
 | **Filtering** | Include and exclude lists for cameras, labels and zones |
 | **Control** | Pause, resume, mute and unmute from Telegram or over HTTP |
 | **Large clips** | Clips over 50 MB are re-encoded to 720p H.264 (amd64 image) |
-| **Reliability** | Event queue, clip download retries, Telegram flood-control handling, duplicate protection that survives restarts |
+| **Reliability** | Event queue, clip download retries, Telegram flood-control handling, duplicate protection that survives restarts. Alerts are delayed by an outage, not lost |
 | **Security** | Distroless non-root image, bot token removed from logs, constant-time API key check, Redis bound to localhost |
 | **Platforms** | Images for `amd64`, `arm64v8`, `arm32v7` and `arm32v6` |
 

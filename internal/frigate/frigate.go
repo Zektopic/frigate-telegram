@@ -65,6 +65,9 @@ const clipDownloadMaxSize = 512 * 1024 * 1024
 // clipCompressTimeout bounds one ffmpeg re-encode of an oversized clip.
 const clipCompressTimeout = 5 * time.Minute
 
+// ffmpegSlot is held while ffmpeg runs.
+var ffmpegSlot = make(chan struct{}, 1)
+
 // telegramMaxPhotoSize is the largest photo a bot can send.
 const telegramMaxPhotoSize = 10 * 1024 * 1024
 
@@ -75,6 +78,10 @@ const maxEventsResponseSize = 32 * 1024 * 1024
 // telegramSendAttempts is how many times a message is sent before giving up.
 const telegramSendAttempts = 3
 
+// telegramRetryDelay is the wait before the second attempt. It doubles with
+// every further attempt.
+var telegramRetryDelay = 5 * time.Second
+
 // clipRetryDelay is the wait before the first clip download retry. It doubles
 // after every failed attempt, up to 2 minutes.
 var clipRetryDelay = 15 * time.Second
@@ -83,7 +90,17 @@ var clipRetryDelay = 15 * time.Second
 // EVENT_WORKERS workers drains it, so slow machines aren't overloaded by
 // parallel clip downloads and uploads: events wait in line instead of
 // losing their clip.
-var eventQueue = make(chan EventStruct, 100)
+var eventQueue = make(chan eventJob, 100)
+
+// photoQueue holds events whose photo is sent ahead of the video.
+var photoQueue = make(chan eventJob, 100)
+
+// eventJob is a queued event. photoMessageID is set when its photo was already
+// sent and only the video is left.
+type eventJob struct {
+	event          EventStruct
+	photoMessageID int
+}
 
 // queuedEvents holds the IDs of events that are queued or being sent, so a
 // slow send is never picked up a second time by a later poll.
@@ -416,6 +433,16 @@ func compressClip(ctx context.Context, inputPath string, eventID string) (string
 		return "", fmt.Errorf("ffmpeg not found: %w", err)
 	}
 
+	// Frigate usually runs on the same machine and needs the CPU more than a
+	// clip does, so only one re-encode runs at a time.
+	select {
+	case ffmpegSlot <- struct{}{}:
+		defer func() { <-ffmpegSlot }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	threads := strconv.Itoa(config.New().FFmpegThreads)
+
 	out, err := os.CreateTemp("/tmp", eventID+"-*_compressed.mp4")
 	if err != nil {
 		return "", err
@@ -430,9 +457,11 @@ func compressClip(ctx context.Context, inputPath string, eventID string) (string
 	defer cancel()
 	cmd := exec.CommandContext(ctx, ffmpegPath,
 		"-y", "-loglevel", "error",
+		"-threads", threads,
 		"-i", inputPath,
+		"-filter_threads", threads,
 		"-vf", "scale=-2:min(720\\,ih)",
-		"-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-threads", threads,
 		"-c:a", "aac", "-b:a", "96k",
 		"-movflags", "+faststart",
 		outputPath,
@@ -538,12 +567,8 @@ func removeFile(path string) {
 	}
 }
 
-// SendMessageEvent sends an event to Telegram with its thumbnail, clip and
-// preview attached. If the clip can't be attached, the caption says why.
-func SendMessageEvent(ctx context.Context, FrigateEvent EventStruct, bot *tgbotapi.BotAPI) {
-	// Get config
-	conf := config.New()
-
+// eventCaption is the message text for an event.
+func eventCaption(FrigateEvent EventStruct, conf *config.Config) string {
 	// Prepare text message
 	text := ""
 	t_start := time.Unix(int64(FrigateEvent.StartTime), 0)
@@ -580,16 +605,51 @@ func SendMessageEvent(ctx context.Context, FrigateEvent EventStruct, bot *tgbota
 		text += "┣[General](" + conf.FrigateExternalURL + ")\n"
 		text += "┗[Source clip](" + eventFileURL(conf.FrigateExternalURL, FrigateEvent.ID, "clip.mp4") + ")\n"
 	}
+	return text
+}
 
-	var FilePathThumbnail string
-	if conf.IncludeThumbnailEvent {
-		FilePathThumbnail = saveEventThumbnail(ctx, FrigateEvent, bot)
-		if FilePathThumbnail != "" {
-			defer removeFile(FilePathThumbnail)
-		}
+// photoGoesFirst reports whether the photo is sent on its own as soon as the
+// event ends, with the video following as a reply.
+func photoGoesFirst(event EventStruct, conf *config.Config) bool {
+	return conf.SendPhotoFirst && conf.IncludeThumbnailEvent && conf.IncludeClipEvent && event.HasClip
+}
+
+// SendEventPhoto sends the photo and caption of an event. The video is sent by
+// SendMessageEvent once Frigate has it.
+func SendEventPhoto(ctx context.Context, FrigateEvent EventStruct, bot *tgbotapi.BotAPI) {
+	conf := config.New()
+	photo := saveEventThumbnail(ctx, FrigateEvent, bot)
+	if photo != "" {
+		defer removeFile(photo)
 	}
 
-	var videos []string
+	messageID, err := sendEventMessage(ctx, bot, conf, eventMessage{text: eventCaption(FrigateEvent, conf), thumbnail: photo})
+	if err != nil {
+		sendFailed(ctx, FrigateEvent.ID, err, bot, conf)
+		return
+	}
+	clearFailures(FrigateEvent.ID)
+	redis.AddPhotoSent(FrigateEvent.ID, messageID, time.Duration(conf.RedisTTL)*time.Second)
+}
+
+// SendMessageEvent sends an event with all its media. When its photo was
+// already sent, photoMessageID is that message, and only the video is sent, as
+// a silent reply to it.
+func SendMessageEvent(ctx context.Context, FrigateEvent EventStruct, bot *tgbotapi.BotAPI, photoMessageID int) {
+	conf := config.New()
+	message := eventMessage{replyTo: photoMessageID}
+	if photoMessageID == 0 {
+		message.text = eventCaption(FrigateEvent, conf)
+		if conf.IncludeThumbnailEvent {
+			message.thumbnail = saveEventThumbnail(ctx, FrigateEvent, bot)
+			if message.thumbnail != "" {
+				defer removeFile(message.thumbnail)
+			}
+		}
+	} else {
+		message.text = fmt.Sprintf("🎬 #%s #%s", NormalizeTagText(FrigateEvent.Camera), NormalizeTagText(FrigateEvent.Label))
+	}
+
 	clipNote := ""
 	if conf.IncludeClipEvent && FrigateEvent.HasClip {
 		FilePathClip, reason := SaveClip(ctx, FrigateEvent.ID)
@@ -599,7 +659,7 @@ func SendMessageEvent(ctx context.Context, FrigateEvent EventStruct, bot *tgbota
 		}
 		if FilePathClip != "" {
 			defer removeFile(FilePathClip)
-			videos = append(videos, FilePathClip)
+			message.videos = append(message.videos, FilePathClip)
 		} else {
 			log.Warn.Printf("Sending event %s without clip: %s", FrigateEvent.ID, reason)
 			clipNote = "\n⚠️ Clip not attached: " + reason
@@ -609,29 +669,48 @@ func SendMessageEvent(ctx context.Context, FrigateEvent EventStruct, bot *tgbota
 	if conf.IncludePreviewEvent {
 		if FilePathPreview := SavePreview(ctx, FrigateEvent.ID); FilePathPreview != "" {
 			defer removeFile(FilePathPreview)
-			videos = append(videos, FilePathPreview)
+			message.videos = append(message.videos, FilePathPreview)
 		}
 	}
 
-	log.Debug.Printf("Sending event %s with %d video(s)", FrigateEvent.ID, len(videos))
-	err := sendEventMessage(ctx, bot, conf, text+clipNote, FilePathThumbnail, videos)
-	if err != nil && len(videos) > 0 && ctx.Err() == nil {
+	log.Debug.Printf("Sending event %s with %d video(s)", FrigateEvent.ID, len(message.videos))
+	caption := message.text
+	message.text = caption + clipNote
+	_, err := sendEventMessage(ctx, bot, conf, message)
+	if err != nil && len(message.videos) > 0 && ctx.Err() == nil {
 		// Still deliver the event if Telegram keeps rejecting the video upload.
 		log.Warn.Printf("Retrying event %s without video: %s", FrigateEvent.ID, err.Error())
 		if clipNote == "" {
 			clipNote = "\n⚠️ Video not attached: upload to Telegram failed"
 		}
-		err = sendEventMessage(ctx, bot, conf, text+clipNote, FilePathThumbnail, nil)
+		message.text = caption + clipNote
+		message.videos = nil
+		_, err = sendEventMessage(ctx, bot, conf, message)
 	}
 	if err != nil {
-		if ctx.Err() != nil {
-			// Shutting down: leave the event unmarked so it's sent after restart.
-			return
-		}
-		ErrorSend("Error sending event to Telegram: "+err.Error(), bot, FrigateEvent.ID)
+		sendFailed(ctx, FrigateEvent.ID, err, bot, conf)
+		return
 	}
+	clearFailures(FrigateEvent.ID)
+	redis.AddNewEvent(FrigateEvent.ID, redis.StateFinished, time.Duration(conf.RedisTTL)*time.Second)
+}
 
-	redis.AddNewEvent(FrigateEvent.ID, "Finished", time.Duration(conf.RedisTTL)*time.Second)
+// sendFailed decides what happens to an event that couldn't be sent. It is
+// only marked as finished when Telegram will never accept it. Otherwise it is
+// sent again by a later poll, so an outage delays alerts instead of losing
+// them.
+func sendFailed(ctx context.Context, eventID string, err error, bot *tgbotapi.BotAPI, conf *config.Config) {
+	if ctx.Err() != nil {
+		// Shutting down: leave the event unmarked so it's sent after restart.
+		return
+	}
+	if isRejected(err) {
+		redis.AddNewEvent(eventID, redis.StateFinished, time.Duration(conf.RedisTTL)*time.Second)
+		clearFailures(eventID)
+	} else {
+		log.Warn.Printf("Event %s will be sent again in %s", eventID, recordFailure(eventID))
+	}
+	ErrorSend("Error sending event to Telegram: "+err.Error(), bot, eventID)
 }
 
 // saveEventThumbnail saves the event thumbnail to /tmp, from the base64 data
@@ -650,57 +729,112 @@ func saveEventThumbnail(ctx context.Context, FrigateEvent EventStruct, bot *tgbo
 	return DownloadThumbnail(ctx, FrigateEvent.ID, bot)
 }
 
-// sendEventMessage sends the thumbnail and videos as one media group with
-// the caption on the first item, or a text message if there is no media.
-func sendEventMessage(ctx context.Context, bot *tgbotapi.BotAPI, conf *config.Config, text string, thumbnail string, videos []string) error {
-	var medias []interface{}
-	if thumbnail != "" {
-		MediaThumbnail := tgbotapi.NewInputMediaPhoto(tgbotapi.FilePath(thumbnail))
-		MediaThumbnail.Caption = text
-		MediaThumbnail.ParseMode = tgbotapi.ModeMarkdown
-		medias = append(medias, MediaThumbnail)
-	}
-	for _, video := range videos {
-		MediaVideo := tgbotapi.NewInputMediaVideo(tgbotapi.FilePath(video))
-		if len(medias) == 0 {
-			MediaVideo.Caption = text
-			MediaVideo.ParseMode = tgbotapi.ModeMarkdown
-		}
-		medias = append(medias, MediaVideo)
-	}
+// eventMessage is one Telegram message about an event.
+type eventMessage struct {
+	text      string
+	thumbnail string   // path of the photo, or ""
+	videos    []string // paths of the videos
+	replyTo   int      // message to reply to, or 0
+}
 
-	if len(medias) == 0 {
-		msg := tgbotapi.NewMessage(conf.TelegramChatID, text)
-		msg.ParseMode = tgbotapi.ModeMarkdown
-		msg.DisableNotification = redis.GetStateMuteEvent()
-		return sendWithRetry(ctx, func() error {
-			_, err := bot.Send(msg)
+// sendEventMessage sends the thumbnail and videos as one media group with the
+// caption on the first item, a lone thumbnail as a photo, or a text message if
+// there is no media. It returns the ID of the (first) message.
+func sendEventMessage(ctx context.Context, bot *tgbotapi.BotAPI, conf *config.Config, message eventMessage) (int, error) {
+	messageID, err := trySendEventMessage(ctx, bot, conf, message)
+	if err != nil && message.replyTo != 0 && isRejected(err) && ctx.Err() == nil {
+		// The photo message may have been deleted from the chat.
+		log.Warn.Println("Sending again without replying to the photo: " + err.Error())
+		message.replyTo = 0
+		messageID, err = trySendEventMessage(ctx, bot, conf, message)
+	}
+	return messageID, err
+}
+
+func trySendEventMessage(ctx context.Context, bot *tgbotapi.BotAPI, conf *config.Config, message eventMessage) (int, error) {
+	// A reply belongs to an alert that already made a sound.
+	silent := message.replyTo != 0 || redis.GetStateMuteEvent()
+
+	if len(message.videos) == 0 {
+		var msg tgbotapi.Chattable
+		if message.thumbnail != "" {
+			photo := tgbotapi.NewPhoto(conf.TelegramChatID, tgbotapi.FilePath(message.thumbnail))
+			photo.Caption = message.text
+			photo.ParseMode = tgbotapi.ModeMarkdown
+			photo.DisableNotification = silent
+			photo.ReplyToMessageID = message.replyTo
+			msg = photo
+		} else {
+			text := tgbotapi.NewMessage(conf.TelegramChatID, message.text)
+			text.ParseMode = tgbotapi.ModeMarkdown
+			text.DisableNotification = silent
+			text.ReplyToMessageID = message.replyTo
+			msg = text
+		}
+		messageID := 0
+		err := sendWithRetry(ctx, func() error {
+			sent, err := bot.Send(msg)
+			messageID = sent.MessageID
 			return err
 		})
+		return messageID, err
 	}
 
-	msg := tgbotapi.MediaGroupConfig{
-		ChatID: conf.TelegramChatID,
-		Media:  medias,
+	var medias []interface{}
+	if message.thumbnail != "" {
+		photo := tgbotapi.NewInputMediaPhoto(tgbotapi.FilePath(message.thumbnail))
+		photo.Caption = message.text
+		photo.ParseMode = tgbotapi.ModeMarkdown
+		medias = append(medias, photo)
 	}
-	msg.DisableNotification = redis.GetStateMuteEvent()
-	return sendWithRetry(ctx, func() error {
-		_, err := bot.SendMediaGroup(msg)
+	for _, path := range message.videos {
+		video := tgbotapi.NewInputMediaVideo(tgbotapi.FilePath(path))
+		if len(medias) == 0 {
+			video.Caption = message.text
+			video.ParseMode = tgbotapi.ModeMarkdown
+		}
+		medias = append(medias, video)
+	}
+	group := tgbotapi.MediaGroupConfig{
+		ChatID:              conf.TelegramChatID,
+		Media:               medias,
+		DisableNotification: silent,
+		ReplyToMessageID:    message.replyTo,
+	}
+	messageID := 0
+	err := sendWithRetry(ctx, func() error {
+		sent, err := bot.SendMediaGroup(group)
+		if len(sent) > 0 {
+			messageID = sent[0].MessageID
+		}
 		return err
 	})
+	return messageID, err
+}
+
+// isRejected reports whether Telegram refused a message for good, so sending
+// the same thing again can't work. Errors of file uploads have no code, only
+// Telegram's description.
+func isRejected(err error) bool {
+	var tgErr *tgbotapi.Error
+	if !errors.As(err, &tgErr) {
+		return false
+	}
+	return tgErr.Code == http.StatusBadRequest || tgErr.Code == http.StatusRequestEntityTooLarge ||
+		strings.HasPrefix(tgErr.Message, "Bad Request") || strings.HasPrefix(tgErr.Message, "Request Entity Too Large")
 }
 
 // sendWithRetry calls send until it succeeds or telegramSendAttempts is
 // reached, backing off between attempts and honouring Telegram flood control.
 func sendWithRetry(ctx context.Context, send func() error) error {
-	delay := 5 * time.Second
+	delay := telegramRetryDelay
 	for attempt := 1; ; attempt++ {
 		err := send()
 		if err == nil {
 			return nil
 		}
 		log.Warn.Printf("Telegram send failed (attempt %d/%d): %s", attempt, telegramSendAttempts, err.Error())
-		if attempt >= telegramSendAttempts {
+		if attempt >= telegramSendAttempts || isRejected(err) {
 			return err
 		}
 
@@ -744,23 +878,39 @@ func ParseEvents(FrigateEvents EventsStruct, bot *tgbotapi.BotAPI, WatchDog bool
 			log.Debug.Println("Skipping event from before the startup lookback: " + event.ID)
 			continue
 		}
-		if !WatchDog {
-			if !eventReadyToSend(event, conf) {
-				log.Debug.Println("Event not finished yet, will send it later: " + event.ID)
-				continue
-			}
-			if isEventQueued(event.ID) {
-				continue
-			}
-		}
-		if redis.CheckEvent(RedisKeyPrefix + event.ID) {
-			if WatchDog {
+		if WatchDog {
+			if redis.CheckEvent(RedisKeyPrefix + event.ID) {
 				SendTextEvent(event, bot)
-			} else {
-				enqueueEvent(event)
 			}
+			continue
 		}
+		queueNextStep(event, conf)
 	}
+}
+
+// queueNextStep queues what still has to be sent for an event, if anything can
+// be sent now.
+func queueNextStep(event EventStruct, conf *config.Config) {
+	if event.EndTime == 0 {
+		log.Debug.Println("Event not finished yet, will send it later: " + event.ID)
+		return
+	}
+	if isEventQueued(event.ID) || waitsAfterFailure(event.ID) {
+		return
+	}
+	state, ok := redis.GetEventState(event.ID)
+	if !ok || state.Done {
+		return
+	}
+	if state.PhotoMessageID == 0 && photoGoesFirst(event, conf) {
+		enqueue(photoQueue, eventJob{event: event})
+		return
+	}
+	if !eventReadyToSend(event, conf) {
+		log.Debug.Println("Clip not ready yet, will send it later: " + event.ID)
+		return
+	}
+	enqueue(eventQueue, eventJob{event: event, photoMessageID: state.PhotoMessageID})
 }
 
 // eventReadyToSend reports whether an event can be sent with all its media.
@@ -785,39 +935,46 @@ func isEventQueued(EventID string) bool {
 	return ok
 }
 
-// enqueueEvent queues an event for the workers. If the queue is full the event
-// is left for the next poll.
-func enqueueEvent(event EventStruct) {
+// enqueue hands an event to the workers of a queue. If the queue is full the
+// event is left out and picked up again by a later poll.
+func enqueue(queue chan eventJob, job eventJob) {
 	queuedEventsMu.Lock()
 	defer queuedEventsMu.Unlock()
 	select {
-	case eventQueue <- event:
-		queuedEvents[event.ID] = struct{}{}
-		log.Debug.Printf("Queued event %s (%d waiting)", event.ID, len(eventQueue))
+	case queue <- job:
+		queuedEvents[job.event.ID] = struct{}{}
+		log.Debug.Printf("Queued event %s (%d waiting)", job.event.ID, len(queue))
 	default:
-		log.Warn.Printf("Event queue is full, event %s will be retried on the next poll", event.ID)
+		log.Warn.Printf("Event queue is full, event %s will be retried on the next poll", job.event.ID)
 	}
 }
 
-// StartEventWorkers starts n workers that send queued events one at a time
-// until ctx is cancelled.
+// StartEventWorkers starts n workers that send complete events and videos, and
+// one that sends photos, so a photo never waits for a clip to download. A
+// small n keeps the load on Frigate and the machine low: with the default of 1,
+// events are sent one after another.
 func StartEventWorkers(ctx context.Context, bot *tgbotapi.BotAPI, n int) {
 	for i := 0; i < n; i++ {
-		go func() {
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case event := <-eventQueue:
-					SendMessageEvent(ctx, event, bot)
-					// Released only after SendMessageEvent has marked the event in
-					// Redis, so the next poll can't queue it again.
-					queuedEventsMu.Lock()
-					delete(queuedEvents, event.ID)
-					queuedEventsMu.Unlock()
-				}
-			}
-		}()
+		go runWorker(ctx, eventQueue, func(job eventJob) {
+			SendMessageEvent(ctx, job.event, bot, job.photoMessageID)
+		})
+	}
+	go runWorker(ctx, photoQueue, func(job eventJob) {
+		SendEventPhoto(ctx, job.event, bot)
+	})
+}
+
+func runWorker(ctx context.Context, queue chan eventJob, send func(eventJob)) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case job := <-queue:
+			send(job)
+			queuedEventsMu.Lock()
+			delete(queuedEvents, job.event.ID)
+			queuedEventsMu.Unlock()
+		}
 	}
 }
 

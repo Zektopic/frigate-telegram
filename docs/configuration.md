@@ -31,8 +31,9 @@ column must be added there first.
 
 ### Alert delay
 
-An alert goes out after the event ends, plus `TIME_WAIT_SAVE` for the clip, plus up to `SLEEP_TIME`
-until the next poll.
+The photo goes out at the first poll after the event ends, so within `SLEEP_TIME`. The video follows
+once `TIME_WAIT_SAVE` has passed and Frigate has built the clip. With `SEND_PHOTO_FIRST=false`, both
+wait for the clip.
 
 `EVENT_BEFORE_SECONDS` adds to that. It is passed to Frigate as `before = now - EVENT_BEFORE_SECONDS`
 and compared with the event's start time, so 300 hides every event for its first five minutes. That
@@ -53,6 +54,8 @@ Telegram can't be reached for hours on a busy system, a higher limit lets the bo
 | `INCLUDE_THUMBNAIL_EVENT` | `true` | yes | Attach the thumbnail |
 | `INCLUDE_CLIP_EVENT` | `true` | yes | Attach the clip |
 | `INCLUDE_PREVIEW_EVENT` | `true` | yes | Attach the short preview |
+| `SEND_PHOTO_FIRST` | `true` | yes | Send the photo and details as soon as the event ends, and the video as a silent reply when it is ready. `false` sends everything as one album |
+| `FFMPEG_THREADS` | `1` | yes | Threads for each stage of clip compression. See [CPU use](operations.md#cpu-use). `0` uses every core |
 | `SHORT_EVENT_MESSAGE_FORMAT` | `false` | yes | One-line caption instead of the full one |
 | `SEND_TEXT_EVENT` | `false` | yes | Also send a text message as soon as an event starts |
 | `WATCH_DOG_SLEEP_TIME` | `3` | yes | Seconds between polls for those text messages |

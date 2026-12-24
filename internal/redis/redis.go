@@ -3,6 +3,8 @@ package redis
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -91,15 +93,7 @@ func SetStateSendEvent(stop bool) bool {
 // Returns true when events are being sent (key is not set).
 // Returns false when events are stopped (key is set).
 func GetStateSendEvent() bool {
-	_, err := rdb.Get(ctx, RedisKeyStateSendEvent).Result()
-	//nolint:gosimple
-	if err != nil {
-		// Key does not exist — events are being sent
-		return true
-	}
-	// Key exists — events are stopped
-	recordRedisSuccess()
-	return false
+	return !flagSet(RedisKeyStateSendEvent)
 }
 
 // IsSendEnabled is a clearer alias for GetStateSendEvent.
@@ -135,13 +129,42 @@ func SetStateMuteEvent(mute bool) bool {
 func GetStateMuteEvent() bool {
 	// mute = true - send mute event
 	// mute = false - don't mute event msg
-	_, err := rdb.Get(ctx, RedisKeyStateMuteEvent).Result()
-	//nolint:gosimple
-	if err != nil {
-		return false
+	return flagSet(RedisKeyStateMuteEvent)
+}
+
+// flagSet reports whether key exists. A missing key is a normal answer and
+// counts as a success: while the circuit is open the main loop does nothing
+// but read a flag, so this is what notices that Redis is back.
+func flagSet(key string) bool {
+	_, err := rdb.Get(ctx, key).Result()
+	switch {
+	case err == nil:
+		recordRedisSuccess()
+		return true
+	case errors.Is(err, redis.Nil):
+		recordRedisSuccess()
+	default:
+		log.Error.Println("Redis Get " + key + " error: " + err.Error())
+		recordRedisFailure()
 	}
-	recordRedisSuccess()
-	return true
+	return false
+}
+
+// Values stored for an event. Older versions also wrote InProgress, for an
+// event that was never sent, and InWork.
+const (
+	StateFinished   = "Finished"
+	stateInProgress = "InProgress"
+	statePhotoSent  = "PhotoSent:"
+)
+
+// EventState says what has already been sent for an event.
+type EventState struct {
+	// Done means nothing is left to send.
+	Done bool
+	// PhotoMessageID is the Telegram message holding the photo, or 0 if the
+	// photo hasn't been sent on its own.
+	PhotoMessageID int
 }
 
 func AddNewEvent(EventID string, State string, RedisTTL time.Duration) {
@@ -154,22 +177,47 @@ func AddNewEvent(EventID string, State string, RedisTTL time.Duration) {
 	recordRedisSuccess()
 }
 
-// CheckEvent reports whether an event still needs to be sent. It runs for
-// every polled event, so it uses a single GET: a missing key means the event
-// is new.
-func CheckEvent(EventID string) bool {
+// AddPhotoSent records that the photo of an event was sent and the video still
+// has to follow.
+func AddPhotoSent(EventID string, messageID int, RedisTTL time.Duration) {
+	AddNewEvent(EventID, statePhotoSent+strconv.Itoa(messageID), RedisTTL)
+}
+
+// GetEventState looks up an event. It runs for every polled event, so it uses
+// a single GET: a missing key means the event is new. ok is false when Redis
+// can't be asked, in which case the event must not be sent.
+func GetEventState(EventID string) (state EventState, ok bool) {
 	val, err := rdb.Get(ctx, EventID).Result()
 	if errors.Is(err, redis.Nil) {
 		recordRedisSuccess()
-		return true
+		return EventState{}, true
 	}
 	if err != nil {
-		log.Error.Println("CheckEvent: Redis Get error: " + err.Error())
+		log.Error.Println("GetEventState: Redis Get error: " + err.Error())
 		recordRedisFailure()
-		return false
+		return EventState{}, false
 	}
 	recordRedisSuccess()
-	// "Finished" means sent. "InProgress" and "InWork" are only written by
-	// older versions; an InProgress event was never sent.
-	return val == "InProgress"
+	if id, found := strings.CutPrefix(val, statePhotoSent); found {
+		if messageID, err := strconv.Atoi(id); err == nil {
+			return EventState{PhotoMessageID: messageID}, true
+		}
+	}
+	return EventState{Done: val != stateInProgress}, true
+}
+
+// CheckEvent reports whether nothing has been sent for an event yet.
+func CheckEvent(EventID string) bool {
+	state, ok := GetEventState(EventID)
+	return ok && !state.Done && state.PhotoMessageID == 0
+}
+
+// UseClient replaces the Redis client, so tests can run against another server.
+func UseClient(client *redis.Client) (restore func()) {
+	old := rdb
+	rdb = client
+	return func() {
+		rdb = old
+		recordRedisSuccess()
+	}
 }

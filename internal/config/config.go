@@ -14,6 +14,7 @@ type Config struct {
 	IncludeThumbnailEvent   bool
 	IncludeClipEvent        bool
 	IncludePreviewEvent     bool
+	SendPhotoFirst          bool
 	FrigateEventLimit       int
 	SleepTime               int
 	TimeWaitSave            int
@@ -23,6 +24,7 @@ type Config struct {
 	WatchDogSleepTime       int
 	EventBeforeSeconds      int
 	StartupLookback         int
+	FFmpegThreads           int
 	EventWorkers            int
 	MediaDownloadTimeout    int
 	ClipRetryTimeout        int
@@ -77,6 +79,8 @@ func New() *Config {
 		IncludeThumbnailEvent:   getEnvAsBool("INCLUDE_THUMBNAIL_EVENT", true),
 		IncludeClipEvent:        getEnvAsBool("INCLUDE_CLIP_EVENT", true),
 		IncludePreviewEvent:     getEnvAsBool("INCLUDE_PREVIEW_EVENT", true),
+		SendPhotoFirst:          getEnvAsBool("SEND_PHOTO_FIRST", true),
+		FFmpegThreads:           getEnvAsInt("FFMPEG_THREADS", 1),
 		RestAPIListenAddr:       getEnv("REST_API_LISTEN_ADDR", ":8080"),
 		RestAPIKey:              getEnv("REST_API_KEY", ""),
 		SwaggerHost:             getEnv("SWAGGER_HOST", "localhost:8080"),
@@ -175,6 +179,9 @@ func (c *Config) Validate() []string {
 	}
 	if c.ClipRetryTimeout < 0 {
 		errs = append(errs, "CLIP_RETRY_TIMEOUT must be non-negative")
+	}
+	if c.FFmpegThreads < 0 {
+		errs = append(errs, "FFMPEG_THREADS must be non-negative (0 uses every core)")
 	}
 	if c.RedisTTL < 1 {
 		errs = append(errs, "REDIS_TTL must be at least 1 second")

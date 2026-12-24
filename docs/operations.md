@@ -21,8 +21,9 @@ poll and filter decision.
 | `Sending event … without clip: not available from Frigate after N attempts` | Retries ran out | Raise `CLIP_RETRY_TIMEOUT` or `MEDIA_DOWNLOAD_TIMEOUT`. Check that Frigate records this camera |
 | `clip is N MB, over the Telegram limit; compressing with ffmpeg` | A long or high-bitrate clip | None. See [CPU use](#cpu-use) |
 | `Telegram send failed (attempt N/3)` | Network problem or a Telegram limit | None if it is occasional |
+| `Event … will be sent again in …` | All attempts failed. The event stays pending | None, it is retried once Telegram answers |
 | `Event queue is full` | Events arrive faster than they are sent | Filter more, or raise `EVENT_WORKERS` |
-| `Redis circuit breaker OPEN` | 5 Redis errors in a row, event processing stops | Check the Redis container, then restart the bot if alerts don't resume |
+| `Redis circuit breaker OPEN` | 5 Redis errors in a row, event processing stops | Check the Redis container. Processing continues by itself when Redis answers |
 | `Configuration error: …` | A required setting is missing or invalid | Fix `.env` and start again |
 
 ## Troubleshooting
@@ -76,16 +77,19 @@ The Go process needs very little. On a busy multi-camera installation it used ab
 core and 12 MB of memory.
 
 Clip compression is the expensive part. On the same installation ffmpeg used about 99% of the
-container's CPU time: typically 15 seconds for each oversized clip, on all available cores. If this
-disturbs Frigate on the same machine, limit the container:
+container's CPU time, so the bot runs one ffmpeg at a time and limits its threads.
 
-```yaml
-services:
-  frigate-telegram:
-    cpus: 2
-```
+`FFMPEG_THREADS` applies to decoding, scaling and encoding separately, so a value of 1 uses about two
+cores. Measured with a 30 MB H.265 clip:
 
-You can also lower the recording bitrate in Frigate, or set `INCLUDE_CLIP_EVENT=false`.
+| `FFMPEG_THREADS` | Time | Average cores | Total CPU time |
+|---|---|---|---|
+| `1` (default) | 7.3 s | 2.2 | 16.3 s |
+| `2` | 4.9 s | 4.0 | 19.5 s |
+| `4` | 5.0 s | 4.4 | 21.9 s |
+| `0` (no limit) | 4.3 s | 5.9 | 25.6 s |
+
+To reduce it further, lower the recording bitrate in Frigate, or set `INCLUDE_CLIP_EVENT=false`.
 
 ## Backup
 

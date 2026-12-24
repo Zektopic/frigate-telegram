@@ -69,6 +69,7 @@ flowchart LR
 |---|---|---|
 | Main loop | `main()` | Always |
 | Event workers | `frigate.StartEventWorkers` | Always, `EVENT_WORKERS` of them |
+| Photo worker | `frigate.StartEventWorkers` | Always, one. Photos never wait for a clip download |
 | Command handler | `telegram.ChatBot` | Always |
 | Text alert loop | `frigate.NotifyEvents` | `SEND_TEXT_EVENT=true` |
 | REST API | `restapi.RunServer` | `REST_API_ENABLE=true` |
@@ -99,11 +100,18 @@ sequenceDiagram
         F-->>M: newest events
         M->>M: apply camera, label and zone filters
         M->>M: skip events still in progress
-        M->>R: already sent?
-        M->>W: queue the event
+        M->>R: what was already sent?
+        M->>W: queue the next step
     end
 
-    W->>F: thumbnail.jpg
+    rect rgba(128, 128, 128, 0.12)
+        Note over F,T: Step 1, as soon as the event has ended
+        W->>F: thumbnail.jpg
+        W->>T: photo with the full caption
+        W->>R: photo sent, with its message ID
+    end
+
+    Note over F,T: Step 2, TIME_WAIT_SAVE after the end
     loop until available or CLIP_RETRY_TIMEOUT
         W->>F: clip.mp4
     end
@@ -111,12 +119,15 @@ sequenceDiagram
         W->>W: re-encode with ffmpeg
     end
     W->>F: preview.mp4
-    W->>T: sendMediaGroup (up to 3 attempts)
-    alt video upload rejected
-        W->>T: send again without the video
+    W->>T: videos as a silent reply to the photo
+    alt upload fails
+        W->>T: send the reason instead of the video
     end
-    W->>R: mark as finished, keep for REDIS_TTL
+    W->>R: finished, keep for REDIS_TTL
 ```
+
+With `SEND_PHOTO_FIRST=false`, or for events without a clip, there is only one step: everything goes
+out together as an album.
 
 While an event is queued or being sent, its ID is also kept in memory. A slow upload is therefore
 never picked up a second time by the next poll.
@@ -133,11 +144,13 @@ flowchart TD
     C -- no --> L["Check again next poll"]
     C -- yes --> S{"Ended more than STARTUP_LOOKBACK_SECONDS<br/>before the bot started?"}
     S -- yes --> X
-    S -- no --> D{"Has a clip, and ended less than<br/>TIME_WAIT_SAVE ago?"}
-    D -- yes --> L
-    D -- no --> E{"Already queued<br/>or in Redis?"}
+    S -- no --> E{"Already queued, finished,<br/>or waiting after a failure?"}
     E -- yes --> X
-    E -- no --> Q["Queue"]
+    E -- no --> P{"Photo still to be sent?"}
+    P -- yes --> Q1["Queue the photo"]
+    P -- no --> D{"Ended at least<br/>TIME_WAIT_SAVE ago?"}
+    D -- no --> L
+    D -- yes --> Q2["Queue the video"]
 ```
 
 `TIME_WAIT_SAVE` exists because Frigate builds `clip.mp4` from recording segments, and the last
@@ -153,8 +166,8 @@ segments are only on disk some seconds after the event ends.
 
 - Files are written to unique names in `/tmp`, which Compose mounts as a 2 GB tmpfs, and are removed
   after sending.
-- A clip over 50 MB is re-encoded to at most 720p H.264 (CRF 28) with AAC audio. This has a limit of
-  5 minutes. Smaller clips are sent unchanged.
+- A clip over 50 MB is re-encoded to at most 720p H.264 (CRF 28) with AAC audio. One clip is
+  re-encoded at a time, with `FFMPEG_THREADS` threads per stage and a limit of 5 minutes. Smaller clips are sent unchanged.
 - The ffmpeg in the `amd64` image is a minimal static build with only the formats Frigate produces.
   The ARM images do not include ffmpeg, so there an oversized clip is left out.
 - When a clip can't be attached, the caption says why.
@@ -163,6 +176,7 @@ segments are only on disk some seconds after the event ends.
 
 | Key | Value | Expiry | Purpose |
 |---|---|---|---|
+| `<event id>` | `PhotoSent:<message id>` | `REDIS_TTL` | Photo was sent, the video still has to follow |
 | `<event id>` | `Finished` | `REDIS_TTL` | Event was handled, don't send it again |
 | `WatchDog_<event id>` | `Finished` | `REDIS_TTL` | Text alert was sent for this event |
 | `FrigateTelegramStopSendEventMessage` | `1` | none | Alerts are paused |
@@ -178,8 +192,10 @@ sent again.
 | Frigate unreachable or returns an error | Logged, reported in the chat at most once per 15 minutes, retried on the next poll |
 | Clip not ready | Retried with growing delays (15 s, up to 2 min) until `CLIP_RETRY_TIMEOUT` |
 | Telegram flood control | Waits for the time Telegram asks for |
-| Telegram upload fails | 3 attempts, then once more without the video |
-| Redis unreachable | After 5 failures in a row a circuit breaker stops event processing, which prevents repeated alerts |
+| Video upload fails | 3 attempts, then a message with the reason instead of the video |
+| Telegram unreachable | The event stays pending and is retried after 1 minute, then 2, 4 and so on up to 30. It stays visible as long as it is among the newest `FRIGATE_EVENT_LIMIT` events |
+| Telegram refuses a message for good | Not retried. Logged and reported in the chat |
+| Redis unreachable | After 5 failures in a row a circuit breaker stops event processing, which prevents repeated alerts. It closes as soon as Redis answers |
 | Required setting missing | The process exits at startup and lists what is wrong |
 | `SIGTERM` or `SIGINT` | Loops stop, a shutdown message is sent. Interrupted events are not marked as sent, so they go out after the restart |
 
@@ -206,6 +222,7 @@ encrypted.
 |---|---|
 | Poll Frigate instead of using MQTT | Works with a plain Frigate install. A missed poll is caught by the next one |
 | Send after the event ends | The complete clip, end time and final score are known |
+| Photo first, video later | The alert arrives at the next poll. Building and uploading the clip can take minutes |
 | One worker by default | Parallel clip exports slow Frigate down on small machines. A queue delays alerts instead of dropping clips |
 | Redis for state | Sent-event history expires on its own and survives restarts |
 | Settings re-read from the environment on every use | Kept from the original project. `config.New()` is cheap at this event rate |

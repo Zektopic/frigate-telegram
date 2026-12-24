@@ -11,7 +11,9 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,8 +21,11 @@ import (
 
 	"github.com/oldtyt/frigate-telegram/internal/config"
 	"github.com/oldtyt/frigate-telegram/internal/log"
+	"github.com/oldtyt/frigate-telegram/internal/redis"
 
+	"github.com/alicebob/miniredis/v2"
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	goredis "github.com/redis/go-redis/v9"
 )
 
 func TestMain(m *testing.M) {
@@ -96,38 +101,71 @@ func TestDownloadMedia(t *testing.T) {
 	}
 }
 
-// fakeTelegram records sendMediaGroup requests. The first failFirst requests
-// are rejected with flood control.
+// fakeTelegram records what is sent. The first failFirst sends are rejected
+// with flood control. fail, if set, can answer a send with an error.
 type fakeTelegram struct {
 	mu        sync.Mutex
 	failFirst int
+	fail      func(message sentMessage) (response string)
 	calls     int
-	sent      [][]map[string]any
+	sent      []sentMessage
+}
+
+type sentMessage struct {
+	method  string
+	text    string
+	types   []string // photo, video
+	replyTo string
+	silent  bool
 }
 
 func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	switch {
-	case strings.HasSuffix(r.URL.Path, "/getMe"):
+	method := path.Base(r.URL.Path)
+	if method == "getMe" {
 		_, _ = fmt.Fprint(w, `{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"bot","username":"bot"}}`)
-	case strings.HasSuffix(r.URL.Path, "/sendMediaGroup"):
-		if err := r.ParseMultipartForm(10 << 20); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		f.calls++
-		if f.calls <= f.failFirst {
-			_, _ = fmt.Fprint(w, `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 1","parameters":{"retry_after":1}}`)
-			return
-		}
-		var media []map[string]any
-		_ = json.Unmarshal([]byte(r.FormValue("media")), &media)
-		f.sent = append(f.sent, media)
-		_, _ = fmt.Fprint(w, `{"ok":true,"result":[{"message_id":1,"date":0,"chat":{"id":1,"type":"private"}}]}`)
-	default:
-		_, _ = fmt.Fprint(w, `{"ok":true,"result":{"message_id":1,"date":0,"chat":{"id":1,"type":"private"}}}`)
+		return
 	}
+	if err := r.ParseMultipartForm(10 << 20); err != nil && !errors.Is(err, http.ErrNotMultipart) {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	message := sentMessage{
+		method:  method,
+		text:    r.FormValue("caption") + r.FormValue("text"),
+		replyTo: r.FormValue("reply_to_message_id"),
+		silent:  r.FormValue("disable_notification") == "true",
+	}
+	if method == "sendPhoto" {
+		message.types = []string{"photo"}
+	}
+	var media []map[string]any
+	_ = json.Unmarshal([]byte(r.FormValue("media")), &media)
+	for _, item := range media {
+		message.types = append(message.types, item["type"].(string))
+		if caption, ok := item["caption"].(string); ok {
+			message.text = caption
+		}
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.calls <= f.failFirst {
+		_, _ = fmt.Fprint(w, `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 1","parameters":{"retry_after":1}}`)
+		return
+	}
+	if f.fail != nil {
+		if response := f.fail(message); response != "" {
+			_, _ = fmt.Fprint(w, response)
+			return
+		}
+	}
+	f.sent = append(f.sent, message)
+	result := fmt.Sprintf(`{"message_id":%d,"date":0,"chat":{"id":1,"type":"private"}}`, 100+len(f.sent))
+	if method == "sendMediaGroup" {
+		result = "[" + result + "]"
+	}
+	_, _ = fmt.Fprintf(w, `{"ok":true,"result":%s}`, result)
 }
 
 // fakeFrigate serves a thumbnail and a clip that fails clipFailures times
@@ -160,9 +198,10 @@ func fakeFrigate(t *testing.T, eventID string, clipFailures int) *httptest.Serve
 func setupSend(t *testing.T, frigateURL string, telegram *fakeTelegram) *tgbotapi.BotAPI {
 	t.Setenv("FRIGATE_URL", frigateURL)
 	t.Setenv("TELEGRAM_CHAT_ID", "1")
-	oldDelay := clipRetryDelay
-	clipRetryDelay = 10 * time.Millisecond
-	t.Cleanup(func() { clipRetryDelay = oldDelay })
+	oldClipDelay, oldSendDelay := clipRetryDelay, telegramRetryDelay
+	clipRetryDelay, telegramRetryDelay = 10*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { clipRetryDelay, telegramRetryDelay = oldClipDelay, oldSendDelay })
+	t.Cleanup(redis.UseClient(goredis.NewClient(&goredis.Options{Addr: miniredis.RunT(t).Addr(), MaxRetries: -1})))
 
 	server := httptest.NewServer(telegram)
 	t.Cleanup(server.Close)
@@ -184,17 +223,17 @@ func TestSendMessageEventRetriesClipAndTelegram(t *testing.T) {
 	bot := setupSend(t, fakeFrigate(t, event.ID, 2).URL, telegram)
 	t.Setenv("CLIP_RETRY_TIMEOUT", "30")
 
-	SendMessageEvent(context.Background(), event, bot)
+	SendMessageEvent(context.Background(), event, bot, 0)
 
 	if telegram.calls != 2 || len(telegram.sent) != 1 {
 		t.Fatalf("got %d sendMediaGroup calls and %d sent groups, want 2 and 1", telegram.calls, len(telegram.sent))
 	}
-	media := telegram.sent[0]
-	if len(media) != 2 || media[0]["type"] != "photo" || media[1]["type"] != "video" {
-		t.Fatalf("want photo + video, got %v", media)
+	message := telegram.sent[0]
+	if !slices.Equal(message.types, []string{"photo", "video"}) {
+		t.Fatalf("want photo + video, got %+v", message)
 	}
-	if caption, _ := media[0]["caption"].(string); strings.Contains(caption, "not attached") {
-		t.Errorf("caption should not report a missing clip: %q", caption)
+	if strings.Contains(message.text, "not attached") {
+		t.Errorf("caption should not report a missing clip: %q", message.text)
 	}
 	if leftovers, _ := filepath.Glob("/tmp/" + event.ID + "*"); len(leftovers) != 0 {
 		t.Errorf("temporary files not removed: %v", leftovers)
@@ -207,12 +246,12 @@ func TestSendMessageEventExplainsMissingClip(t *testing.T) {
 	bot := setupSend(t, fakeFrigate(t, event.ID, 1000).URL, telegram)
 	t.Setenv("CLIP_RETRY_TIMEOUT", "0")
 
-	SendMessageEvent(context.Background(), event, bot)
+	SendMessageEvent(context.Background(), event, bot, 0)
 
-	if len(telegram.sent) != 1 || len(telegram.sent[0]) != 1 {
-		t.Fatalf("want one group with only the thumbnail, got %v", telegram.sent)
+	if len(telegram.sent) != 1 || telegram.sent[0].method != "sendPhoto" {
+		t.Fatalf("want only the thumbnail, got %+v", telegram.sent)
 	}
-	caption, _ := telegram.sent[0][0]["caption"].(string)
+	caption := telegram.sent[0].text
 	if !strings.Contains(caption, "Clip not attached: not available from Frigate after 1 attempts") {
 		t.Errorf("caption should explain the missing clip: %q", caption)
 	}

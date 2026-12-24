@@ -11,6 +11,7 @@ main.go                           — entrypoint: loads config, starts loops
 internal/
   config/config.go                — env-var → Config struct (no files, no CLI flags)
   frigate/frigate.go              — HTTP client for Frigate API + event queue/sending
+  frigate/failures.go             — growing retry delay for events that could not be sent
   frigate/filter.go               — camera/label/zone filters and the startup lookback
   redis/redis.go                  — Redis client: stop/mute flags + event dedup TTL
   restapi/restapi.go              — Gin HTTP server: /api/v1/{ping,stop,resume,mute,unmute,status}
@@ -33,8 +34,9 @@ internal/
 
 1. `GetEvents(ctx, FrigateURL, bot, SetBefore)` → HTTP GET Frigate `/api/events?...&include_thumbnails=0` (response capped at 32 MB)
 2. `ParseEvents(FrigateEvents, bot, WatchDog)` → filter by camera/label/zone, skip events that haven't ended `TIME_WAIT_SAVE` seconds ago, check Redis for duplicates, queue the rest
-3. `SendMessageEvent(ctx, event, bot)` (in a worker) → download media (thumbnail via HTTP, or base64 if the event has one; clip with retries; preview), build `MediaGroupConfig`, send via Telegram bot with retries
-4. Redis key `{EventID}` with TTL tracks seen events; `Finished` = skip
+3. `queueNextStep(event, conf)` → photo step (`SendEventPhoto`, own queue and worker) as soon as the event ended, then the video step (`SendMessageEvent` with the photo's message ID) after `TIME_WAIT_SAVE`. With `SEND_PHOTO_FIRST=false` or without a clip, `SendMessageEvent` sends everything at once
+4. Redis key `{EventID}` with TTL tracks progress: missing = new, `PhotoSent:<message id>` = video still to send, `Finished` = skip
+5. `sendFailed` → permanent rejections are marked `Finished`; anything else stays pending and is retried with a growing delay
 
 ## Documentation
 
@@ -109,7 +111,7 @@ docker compose -f docker-compose.dev.yml up -d
 
 6. **Event dedup** — events are tracked in Redis by their Frigate event ID. An event in `Finished` state is skipped. Events that are queued or being sent are tracked in memory (`queuedEvents`), so a slow send is never picked up twice. `InProgress` / `InWork` values are only written by older versions; `CheckEvent` still understands them.
 
-7. **Redis circuit breaker** — after 5 consecutive Redis failures, the circuit opens and event processing pauses until Redis recovers. This prevents event spam storms when Redis is down. Check `IsRedisHealthy()` before processing.
+7. **Redis circuit breaker** — after 5 consecutive Redis failures, the circuit opens and event processing pauses until Redis recovers. While it is open the main loop only reads the pause flag, so `flagSet` must count a missing key as a success. This prevents event spam storms when Redis is down. Check `IsRedisHealthy()` before processing.
 
 8. **Config validation** — `Config.Validate()` runs at startup and exits with clear errors if required fields (bot token, chat ID, Frigate URL) are missing. This prevents cryptic runtime panics.
 

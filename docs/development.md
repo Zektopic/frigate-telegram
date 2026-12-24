@@ -25,6 +25,9 @@ golangci-lint run
 | Test file | Covers |
 |---|---|
 | `internal/frigate/frigate_test.go` | Event readiness, downloads, retries, captions, clip compression. Uses fake Frigate and Telegram servers |
+| `internal/frigate/delivery_test.go` | Photo and video steps, outages, rejected messages |
+| `internal/frigate/filter_test.go` | Filters and the startup lookback |
+| `internal/redis/redis_test.go` | Circuit breaker and event state, with an in-memory Redis |
 | `internal/telegram/client_test.go` | Bot token redaction |
 | `internal/restapi/restapi_test.go` | API key check |
 
