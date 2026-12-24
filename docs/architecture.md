@@ -131,7 +131,9 @@ flowchart TD
     B -- no --> X["Skip"]
     B -- yes --> C{"Event ended?"}
     C -- no --> L["Check again next poll"]
-    C -- yes --> D{"Has a clip, and ended less than<br/>TIME_WAIT_SAVE ago?"}
+    C -- yes --> S{"Ended more than STARTUP_LOOKBACK_SECONDS<br/>before the bot started?"}
+    S -- yes --> X
+    S -- no --> D{"Has a clip, and ended less than<br/>TIME_WAIT_SAVE ago?"}
     D -- yes --> L
     D -- no --> E{"Already queued<br/>or in Redis?"}
     E -- yes --> X

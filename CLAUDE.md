@@ -10,7 +10,8 @@ frigate-telegram bridges [Frigate NVR](https://frigate.video/) and Telegram. It 
 main.go                           — entrypoint: loads config, starts loops
 internal/
   config/config.go                — env-var → Config struct (no files, no CLI flags)
-  frigate/frigate.go              — HTTP client for Frigate API + event filtering/sending
+  frigate/frigate.go              — HTTP client for Frigate API + event queue/sending
+  frigate/filter.go               — camera/label/zone filters and the startup lookback
   redis/redis.go                  — Redis client: stop/mute flags + event dedup TTL
   restapi/restapi.go              — Gin HTTP server: /api/v1/{ping,stop,resume,mute,unmute,status}
   telegram/telegram.go            — Telegram bot command handler (/ping, /stop, /resume, …)
@@ -53,6 +54,9 @@ Key variables:
 | `FRIGATE_EXTERNAL_URL` | `http://localhost:5000` | External URL embedded in messages |
 | `REDIS_ADDR` | `localhost:6379` | |
 | `SLEEP_TIME` | `5` | Seconds between main-loop polls |
+| `FRIGATE_EVENT_LIMIT` | `100` | Newest events per poll; in-progress events count too |
+| `EVENT_BEFORE_SECONDS` | `0` | Frigate `before` filter on the *start* time: any value delays every alert |
+| `STARTUP_LOOKBACK_SECONDS` | `3600` | Events that ended longer before the start are ignored |
 | `TIME_WAIT_SAVE` | `30` | Seconds after an event ends before its clip is downloaded |
 | `EVENT_WORKERS` | `1` | Events sent concurrently |
 | `CLIP_RETRY_TIMEOUT` | `300` | Seconds to keep retrying a failed clip download |

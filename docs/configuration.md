@@ -21,8 +21,9 @@ column must be added there first.
 | Variable | Default | Compose | Description |
 |---|---|---|---|
 | `SLEEP_TIME` | `5` | yes (`30`) | Seconds between polls |
-| `FRIGATE_EVENT_LIMIT` | `20` | fixed at `5` | Newest events requested per poll |
-| `EVENT_BEFORE_SECONDS` | `300` | yes | Only look at events that **started more than** this many seconds ago. See [alert delay](#alert-delay) |
+| `FRIGATE_EVENT_LIMIT` | `100` | yes | Newest events requested per poll. See [event limit](#event-limit) |
+| `STARTUP_LOOKBACK_SECONDS` | `3600` | yes | At startup, ignore events that ended longer ago than this. Events that end while the bot runs are never too old |
+| `EVENT_BEFORE_SECONDS` | `0` | yes | Hold every event back until this many seconds after it **started**. See [alert delay](#alert-delay) |
 | `TIME_WAIT_SAVE` | `30` | yes | Seconds to wait after an event ends before downloading its clip |
 | `EVENT_WORKERS` | `1` | yes | Events processed at the same time |
 | `CLIP_RETRY_TIMEOUT` | `300` | yes | Seconds to keep retrying a clip that isn't ready. `0` tries once |
@@ -30,13 +31,20 @@ column must be added there first.
 
 ### Alert delay
 
-`EVENT_BEFORE_SECONDS` is passed to Frigate as `before = now - EVENT_BEFORE_SECONDS`, and Frigate
-compares it with the event's start time. With the default of 300, an event is invisible to the bot
-until five minutes after it started.
+An alert goes out after the event ends, plus `TIME_WAIT_SAVE` for the clip, plus up to `SLEEP_TIME`
+until the next poll.
 
-For faster alerts, lower `EVENT_BEFORE_SECONDS` and raise `FRIGATE_EVENT_LIMIT` **together**. Events
-that are still in progress count towards the limit. If the limit stays at 5, a busy moment can push
-a finished event out of the window before it is ever picked up.
+`EVENT_BEFORE_SECONDS` adds to that. It is passed to Frigate as `before = now - EVENT_BEFORE_SECONDS`
+and compared with the event's start time, so 300 hides every event for its first five minutes. That
+was the default in earlier versions. If your `.env` still contains `EVENT_BEFORE_SECONDS=300`, remove
+the line or set it to `0`. The bot logs a warning at startup when it is set.
+
+### Event limit
+
+Frigate returns the newest events first, and events that are still in progress count towards the
+limit. If more events than this start between two polls, the oldest ones are never seen. The default
+of 100 leaves plenty of room, and events that were already sent cost only one Redis lookup. If
+Telegram can't be reached for hours on a busy system, a higher limit lets the bot catch up on more.
 
 ## Message content
 
@@ -45,21 +53,21 @@ a finished event out of the window before it is ever picked up.
 | `INCLUDE_THUMBNAIL_EVENT` | `true` | yes | Attach the thumbnail |
 | `INCLUDE_CLIP_EVENT` | `true` | yes | Attach the clip |
 | `INCLUDE_PREVIEW_EVENT` | `true` | yes | Attach the short preview |
-| `SHORT_EVENT_MESSAGE_FORMAT` | `false` | no | One-line caption instead of the full one |
-| `SEND_TEXT_EVENT` | `false` | no | Also send a text message as soon as an event starts |
-| `WATCH_DOG_SLEEP_TIME` | `3` | no | Seconds between polls for those text messages |
+| `SHORT_EVENT_MESSAGE_FORMAT` | `false` | yes | One-line caption instead of the full one |
+| `SEND_TEXT_EVENT` | `false` | yes | Also send a text message as soon as an event starts |
+| `WATCH_DOG_SLEEP_TIME` | `3` | yes | Seconds between polls for those text messages |
 | `TZ` | `UTC` | yes | Time zone for times in messages and logs |
 
 ## Filters
 
 | Variable | Default | Compose | Description |
 |---|---|---|---|
-| `FRIGATE_INCLUDE_CAMERA` | `All` | no | Only these cameras |
-| `FRIGATE_EXCLUDE_CAMERA` | `None` | no | Never these cameras |
-| `FRIGATE_INCLUDE_LABEL` | `All` | no | Only these labels |
-| `FRIGATE_EXCLUDE_LABEL` | `None` | no | Never these labels |
-| `FRIGATE_INCLUDE_ZONE` | `All` | no | Only events in these zones |
-| `FRIGATE_EXCLUDE_ZONE` | `None` | no | Never events in these zones |
+| `FRIGATE_INCLUDE_CAMERA` | `All` | yes | Only these cameras |
+| `FRIGATE_EXCLUDE_CAMERA` | `None` | yes | Never these cameras |
+| `FRIGATE_INCLUDE_LABEL` | `All` | yes | Only these labels |
+| `FRIGATE_EXCLUDE_LABEL` | `None` | yes | Never these labels |
+| `FRIGATE_INCLUDE_ZONE` | `All` | yes | Only events in these zones |
+| `FRIGATE_EXCLUDE_ZONE` | `None` | yes | Never events in these zones |
 
 Rules:
 
@@ -69,7 +77,7 @@ Rules:
 - **Zones:** an event can touch several zones. With `FRIGATE_INCLUDE_ZONE` set, *all* of its zones
   must be in the list, and an event without a zone is skipped. An event is excluded if *any* of its
   zones is in `FRIGATE_EXCLUDE_ZONE`.
-- Zone names are compared without punctuation: write `front_porch` as `frontporch`.
+- Zone names are compared without punctuation, so `front_porch` and `frontporch` are the same zone.
 
 ```ini
 # People and cars at the front of the house
@@ -85,14 +93,14 @@ FRIGATE_INCLUDE_LABEL=person,car
 | `REDIS_PASSWORD` | | yes | Password, also applied to the bundled Redis |
 | `REDIS_DB` | `0` | no | Database number. Give each bot instance its own |
 | `REDIS_PROTOCOL` | `3` | no | RESP version, 2 or 3 |
-| `REDIS_TTL` | `1209600` | no | Seconds to remember a sent event (14 days) |
+| `REDIS_TTL` | `1209600` | yes | Seconds to remember a sent event (14 days) |
 
 ## REST API
 
 | Variable | Default | Compose | Description |
 |---|---|---|---|
 | `REST_API_ENABLE` | `false` | yes | Start the [REST API](api.md) |
-| `REST_API_LISTEN_ADDR` | `:8080` | fixed at `:3232` | Listen address |
+| `REST_API_LISTEN_ADDR` | `:8080` | yes (`:3232`) | Listen address |
 | `REST_API_KEY` | | yes | Value required in the `X-API-Key` header. Empty disables the check |
 | `SWAGGER_HOST` | `localhost:8080` | yes (`localhost:3232`) | Host that the Swagger UI sends requests to |
 

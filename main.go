@@ -34,6 +34,11 @@ func main() {
 		log.Warn.Println("REST API enabled without REST_API_KEY — API will be unauthenticated!")
 	}
 
+	if conf.EventBeforeSeconds > 0 {
+		log.Warn.Printf("EVENT_BEFORE_SECONDS=%d holds every alert back until %d seconds after the event started. Set it to 0 for the fastest alerts.",
+			conf.EventBeforeSeconds, conf.EventBeforeSeconds)
+	}
+
 	// Prepare startup msg
 	startupMsg := "Starting frigate-telegram. "
 	startupMsg += "Frigate URL: " + conf.FrigateURL

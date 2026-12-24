@@ -37,13 +37,14 @@ poll and filter decision.
 ### Alerts arrive minutes late
 
 Events are sent after they end, so a car that stays in view for ten minutes is reported after ten
-minutes. On top of that, `EVENT_BEFORE_SECONDS` holds back every event for five minutes by default.
-See [alert delay](configuration.md#alert-delay).
+minutes. If every alert is late by the same amount, check that `EVENT_BEFORE_SECONDS` is `0`: older
+versions wrote 300 into `.env`. See [alert delay](configuration.md#alert-delay).
 
 ### Some events never arrive
 
-Compare with Frigate's own event list. If events go missing in busy moments, `FRIGATE_EVENT_LIMIT`
-is too low.
+Compare with Frigate's own event list. If events go missing in busy moments, raise
+`FRIGATE_EVENT_LIMIT`. Events that ended more than `STARTUP_LOOKBACK_SECONDS` before the bot started
+are skipped on purpose.
 
 ### Only the picture arrives
 

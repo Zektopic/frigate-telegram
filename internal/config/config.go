@@ -22,6 +22,7 @@ type Config struct {
 	RedisTTL                int
 	WatchDogSleepTime       int
 	EventBeforeSeconds      int
+	StartupLookback         int
 	EventWorkers            int
 	MediaDownloadTimeout    int
 	ClipRetryTimeout        int
@@ -47,7 +48,7 @@ func New() *Config {
 	return &Config{
 		TelegramBotToken:        getEnv("TELEGRAM_BOT_TOKEN", ""),
 		FrigateURL:              getEnv("FRIGATE_URL", "http://localhost:5000"),
-		FrigateEventLimit:       getEnvAsInt("FRIGATE_EVENT_LIMIT", 20),
+		FrigateEventLimit:       getEnvAsInt("FRIGATE_EVENT_LIMIT", 100),
 		Debug:                   getEnvAsBool("DEBUG", false),
 		TelegramChatID:          getEnvAsInt64("TELEGRAM_CHAT_ID", 0),
 		SleepTime:               getEnvAsInt("SLEEP_TIME", 5),
@@ -58,8 +59,9 @@ func New() *Config {
 		RedisPassword:           getEnv("REDIS_PASSWORD", ""),
 		RedisDB:                 getEnvAsInt("REDIS_DB", 0),
 		RedisProtocol:           getEnvAsInt("REDIS_PROTOCOL", 3),
-		RedisTTL:                getEnvAsInt("REDIS_TTL", 1209600), // 7 days
-		EventBeforeSeconds:      getEnvAsInt("EVENT_BEFORE_SECONDS", 300),
+		RedisTTL:                getEnvAsInt("REDIS_TTL", 1209600), // 14 days
+		EventBeforeSeconds:      getEnvAsInt("EVENT_BEFORE_SECONDS", 0),
+		StartupLookback:         getEnvAsInt("STARTUP_LOOKBACK_SECONDS", 3600),
 		EventWorkers:            getEnvAsInt("EVENT_WORKERS", 1),
 		MediaDownloadTimeout:    getEnvAsInt("MEDIA_DOWNLOAD_TIMEOUT", 300),
 		ClipRetryTimeout:        getEnvAsInt("CLIP_RETRY_TIMEOUT", 300),
@@ -155,6 +157,15 @@ func (c *Config) Validate() []string {
 	}
 	if c.TimeWaitSave < 0 {
 		errs = append(errs, "TIME_WAIT_SAVE must be non-negative")
+	}
+	if c.FrigateEventLimit < 1 {
+		errs = append(errs, "FRIGATE_EVENT_LIMIT must be at least 1")
+	}
+	if c.EventBeforeSeconds < 0 {
+		errs = append(errs, "EVENT_BEFORE_SECONDS must be non-negative")
+	}
+	if c.StartupLookback < 0 {
+		errs = append(errs, "STARTUP_LOOKBACK_SECONDS must be non-negative")
 	}
 	if c.EventWorkers < 1 {
 		errs = append(errs, "EVENT_WORKERS must be at least 1")

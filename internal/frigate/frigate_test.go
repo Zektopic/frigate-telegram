@@ -269,6 +269,21 @@ func TestGetEvents(t *testing.T) {
 		t.Errorf("oversized response: got %d events, want none", len(events))
 	}
 
+	// Frigate compares "before" with the start time, so it delays alerts: it
+	// must only be sent when it was asked for.
+	GetEvents(context.Background(), server.URL+"/api/events", bot, true)
+	if gotQuery.Has("before") {
+		t.Errorf("default settings must not hold events back, query was %v", gotQuery)
+	}
+	if got := gotQuery.Get("limit"); got != "100" {
+		t.Errorf("default limit = %q, want 100", got)
+	}
+	t.Setenv("EVENT_BEFORE_SECONDS", "60")
+	GetEvents(context.Background(), server.URL+"/api/events", bot, true)
+	if !gotQuery.Has("before") {
+		t.Errorf("EVENT_BEFORE_SECONDS=60 should set before, query was %v", gotQuery)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if events := GetEvents(ctx, server.URL+"/api/events", bot, false); len(events) != 0 {

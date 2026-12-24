@@ -23,32 +23,10 @@ import (
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
 
-type EventsStruct []struct {
-	Box    interface{} `json:"box"`
-	Camera string      `json:"camera"`
-	Data   struct {
-		Attributes []interface{} `json:"attributes"`
-		Box        []float64     `json:"box"`
-		Region     []float64     `json:"region"`
-		Score      float64       `json:"score"`
-		TopScore   float64       `json:"top_score"`
-		Type       string        `json:"type"`
-	} `json:"data"`
-	EndTime            float64     `json:"end_time"`
-	FalsePositive      interface{} `json:"false_positive"`
-	HasClip            bool        `json:"has_clip"`
-	HasSnapshot        bool        `json:"has_snapshot"`
-	ID                 string      `json:"id"`
-	Label              string      `json:"label"`
-	PlusID             interface{} `json:"plus_id"`
-	RetainIndefinitely bool        `json:"retain_indefinitely"`
-	StartTime          float64     `json:"start_time"`
-	SubLabel           interface{} `json:"sub_label"`
-	Thumbnail          string      `json:"thumbnail"`
-	TopScore           interface{} `json:"top_score"`
-	Zones              []any       `json:"zones"`
-}
+// EventsStruct is the response of /api/events.
+type EventsStruct []EventStruct
 
+// EventStruct is one Frigate event.
 type EventStruct struct {
 	Box    interface{} `json:"box"`
 	Camera string      `json:"camera"`
@@ -298,7 +276,7 @@ func GetEvents(ctx context.Context, FrigateURL string, bot *tgbotapi.BotAPI, Set
 	// saveEventThumbnail downloads it then.
 	FrigateURL = FrigateURL + "?limit=" + strconv.Itoa(conf.FrigateEventLimit) + "&include_thumbnails=0"
 
-	if SetBefore {
+	if SetBefore && conf.EventBeforeSeconds > 0 {
 		timestamp := time.Now().UTC().Unix()
 		timestamp = timestamp - int64(conf.EventBeforeSeconds)
 		FrigateURL = FrigateURL + "&before=" + strconv.FormatInt(timestamp, 10)
@@ -748,91 +726,38 @@ func StringsContains(MyStr string, MySlice []string) bool {
 }
 
 func ParseEvents(FrigateEvents EventsStruct, bot *tgbotapi.BotAPI, WatchDog bool) {
-	// Parse events
 	conf := config.New()
+	filter := newEventFilter(conf)
 	RedisKeyPrefix := ""
 	if WatchDog {
 		RedisKeyPrefix = "WatchDog_"
 	}
-	for Event := range FrigateEvents {
-		// Skip by camera
-		if len(conf.FrigateExcludeCamera) != 1 || conf.FrigateExcludeCamera[0] != "None" {
-			if StringsContains(FrigateEvents[Event].Camera, conf.FrigateExcludeCamera) {
-				log.Debug.Println("Skipping event from exclude camera: " + FrigateEvents[Event].Camera)
-				continue
-			}
-		}
-		if len(conf.FrigateIncludeCamera) != 1 || conf.FrigateIncludeCamera[0] != "All" {
-			if !(StringsContains(FrigateEvents[Event].Camera, conf.FrigateIncludeCamera)) {
-				log.Debug.Println("Skipping event from include camera: " + FrigateEvents[Event].Camera)
-				continue
-			}
-		}
-		// End skip by camera
 
-		// Skip by label
-		if len(conf.FrigateExcludeLabel) != 1 || conf.FrigateExcludeLabel[0] != "None" {
-			if StringsContains(FrigateEvents[Event].Label, conf.FrigateExcludeLabel) {
-				log.Debug.Println("Skipping event by exclude label: " + FrigateEvents[Event].Label)
-				continue
-			}
-		}
-		if len(conf.FrigateIncludeLabel) != 1 || conf.FrigateIncludeLabel[0] != "All" {
-			if !(StringsContains(FrigateEvents[Event].Label, conf.FrigateIncludeLabel)) {
-				log.Debug.Println("Skipping event by include label: " + FrigateEvents[Event].Label)
-				continue
-			}
-		}
-		// Skip by label
-
-		// Skip by zone
-		zones := GetTagList(FrigateEvents[Event].Zones)
-		needSkip := false
-		if len(conf.FrigateExcludeZone) != 1 || conf.FrigateExcludeZone[0] != "None" {
-			if len(zones) != 0 {
-				for _, zone := range zones {
-					if StringsContains(zone, conf.FrigateExcludeZone) {
-						log.Debug.Println("Skipping event by exclude zone: " + zone)
-						needSkip = true
-					}
-				}
-			}
-		}
-		if needSkip {
+	// Frigate returns the newest event first; go through them backwards so
+	// alerts arrive in the order things happened.
+	for i := len(FrigateEvents) - 1; i >= 0; i-- {
+		event := FrigateEvents[i]
+		if !filter.allows(event) {
 			continue
 		}
-		if len(conf.FrigateIncludeZone) != 1 || conf.FrigateIncludeZone[0] != "All" {
-			if len(zones) == 0 {
-				log.Debug.Println("Skipping the event due to zero zones.")
-				continue
-			}
-			for _, zone := range zones {
-				if !(StringsContains(zone, conf.FrigateIncludeZone)) {
-					log.Debug.Println("Skipping event by include zone: " + zone)
-					needSkip = true
-				}
-			}
-		}
-		if needSkip {
+		if endedBeforeLookback(event, conf) {
+			log.Debug.Println("Skipping event from before the startup lookback: " + event.ID)
 			continue
 		}
-		// Skip by zone
-
 		if !WatchDog {
-			if !eventReadyToSend(FrigateEvents[Event], conf) {
-				log.Debug.Println("Event not finished yet, will send it later: " + FrigateEvents[Event].ID)
+			if !eventReadyToSend(event, conf) {
+				log.Debug.Println("Event not finished yet, will send it later: " + event.ID)
 				continue
 			}
-			if isEventQueued(FrigateEvents[Event].ID) {
+			if isEventQueued(event.ID) {
 				continue
 			}
 		}
-
-		if redis.CheckEvent(RedisKeyPrefix + FrigateEvents[Event].ID) {
+		if redis.CheckEvent(RedisKeyPrefix + event.ID) {
 			if WatchDog {
-				SendTextEvent(FrigateEvents[Event], bot)
+				SendTextEvent(event, bot)
 			} else {
-				enqueueEvent(FrigateEvents[Event])
+				enqueueEvent(event)
 			}
 		}
 	}
