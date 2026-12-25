@@ -1,12 +1,11 @@
 ---
-# WhatsApp gateway, and optionally a separate WhatsApp-only instance of the bot.
+# A separate, WhatsApp-only instance: gateway, its own Redis, and a bot without
+# Telegram. For Telegram and WhatsApp together, use docker-compose.yml with
+# COMPOSE_PROFILES=whatsapp instead.
 #
-#   Gateway for an existing instance (set WHATSAPP_ENABLE=true there):
-#     docker compose -f docker-compose.whatsapp.yml up -d gateway
-#   Gateway plus a separate instance that doesn't touch the Telegram one:
-#     docker compose -f docker-compose.whatsapp.yml up -d --build
+#   docker compose -f docker-compose.whatsapp.yml up -d --build
 #
-# Both need WHATSAPP_API_PASSWORD in .env. See docs/whatsapp.md.
+# Needs WHATSAPP_API_PASSWORD and WHATSAPP_RECIPIENT in .env. See docs/whatsapp.md.
 name: frigate-whatsapp
 
 services:

@@ -52,6 +52,7 @@ Telegram can't be reached for hours on a busy system, a higher limit lets the bo
 | Variable | Default | Compose | Description |
 |---|---|---|---|
 | `TELEGRAM_ENABLE` | `true` | yes | `false` runs without Telegram, for a WhatsApp-only instance. The token and chat ID are then not needed |
+| `COMPOSE_PROFILES` | | `.env` only | `whatsapp` starts the WhatsApp gateway with the bot |
 | `WHATSAPP_ENABLE` | `false` | yes | Also send alerts to WhatsApp. All `WHATSAPP_` settings are in the [WhatsApp guide](whatsapp.md#settings) |
 
 ## Message content
@@ -99,11 +100,14 @@ FRIGATE_INCLUDE_LABEL=person,car
 
 | Variable | Default | Compose | Description |
 |---|---|---|---|
-| `REDIS_ADDR` | `localhost:6379` | fixed | Address and port |
+| `REDIS_ADDR` | `localhost:6379` | from `REDIS_PORT` | Address and port |
 | `REDIS_PASSWORD` | | yes | Password, also applied to the bundled Redis |
 | `REDIS_DB` | `0` | no | Database number. Give each bot instance its own |
 | `REDIS_PROTOCOL` | `3` | no | RESP version, 2 or 3 |
 | `REDIS_TTL` | `1209600` | yes | Seconds to remember a sent event (14 days) |
+
+With the bundled Compose file, `REDIS_PORT` (default `6379`) sets the port for Redis and the bot, and
+`REDIS_DATA_DIR` (default `/mnt/docker/redis/data`) sets where Redis stores its data.
 
 ## REST API
 

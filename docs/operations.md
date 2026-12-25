@@ -24,6 +24,7 @@ poll and filter decision.
 | `Event … will be sent again in …` | All attempts failed. The event stays pending | None, it is retried once Telegram answers |
 | `Event queue is full` | Events arrive faster than they are sent | Filter more, or raise `EVENT_WORKERS` |
 | `Redis circuit breaker OPEN` | 5 Redis errors in a row, event processing stops | Check the Redis container. Processing continues by itself when Redis answers |
+| `WhatsApp …` | See [WhatsApp troubleshooting](whatsapp.md#troubleshooting) | |
 | `Configuration error: …` | A required setting is missing or invalid | Fix `.env` and start again |
 
 ## Troubleshooting
@@ -93,5 +94,9 @@ To reduce it further, lower the recording bitrate in Frigate, or set `INCLUDE_CL
 
 ## Backup
 
-The only persistent data is Redis: the sent-event history and the paused and muted flags. Back up
-`.env`, which holds the secrets. Losing Redis at worst repeats a few recent alerts.
+Back up `.env`, which holds the secrets, and `docker-compose.override.yml` if you have one.
+
+| Data | If it is lost |
+|---|---|
+| Redis: sent-event history, pause and mute, WhatsApp limits | A few recent alerts are repeated |
+| `whatsapp-storages` volume: the linked session | The phone has to be linked again |

@@ -11,7 +11,7 @@ services:
     network_mode: host
     restart: always
     healthcheck:
-      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      test: ["CMD", "redis-cli", "-p", "${REDIS_PORT:-6379}", "--raw", "incr", "ping"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -21,12 +21,13 @@ services:
       # Host networking would otherwise expose Redis on every interface;
       # frigate-telegram connects over localhost.
       - '--bind 127.0.0.1 -::1'
+      - '--port ${REDIS_PORT:-6379}'
       - '--requirepass ${REDIS_PASSWORD}'
       - '--save 900 1'
       - '--save 300 10'
       - '--save 60 100'
     volumes:
-      - /mnt/docker/redis/data:/data
+      - ${REDIS_DATA_DIR:-/mnt/docker/redis/data}:/data
 
   frigate-telegram:
     build:
@@ -47,7 +48,7 @@ services:
       SLEEP_TIME: ${SLEEP_TIME:-30}
       FRIGATE_EXTERNAL_URL: ${FRIGATE_EXTERNAL_URL}
       TZ: ${TZ:-UTC}
-      REDIS_ADDR: "localhost:6379"
+      REDIS_ADDR: "localhost:${REDIS_PORT:-6379}"
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       REST_API_ENABLE: ${REST_API_ENABLE:-false}
       REST_API_LISTEN_ADDR: ${REST_API_LISTEN_ADDR:-:3232}
@@ -102,3 +103,32 @@ services:
         tmpfs:
           # clips up to 512 MB are downloaded and re-encoded here
           size: 2000000000
+
+  # Only started with COMPOSE_PROFILES=whatsapp in .env.
+  gateway:
+    profiles: ["whatsapp"]
+    # Unofficial WhatsApp gateway, see docs/whatsapp.md. Pinned: update it on
+    # purpose, not by accident.
+    image: aldinokemal2104/go-whatsapp-web-multidevice:v10.9.0@sha256:6e0f8cdf62596cfa805449dca3e90175cb94d99256f448510e8ddf823269523c
+    command: ["rest"]
+    restart: always
+    ports:
+      # The dashboard controls the linked account: keep it off the network.
+      - "127.0.0.1:${WHATSAPP_GATEWAY_PORT:-3100}:3000"
+    environment:
+      APP_BASIC_AUTH: ${WHATSAPP_API_USER:-frigate}:${WHATSAPP_API_PASSWORD:-}
+      APP_OS: Frigate
+      APP_STATICS_REQUIRE_AUTH: "true"
+      MCP_ENABLED: "false"
+      WHATSAPP_AUTO_DOWNLOAD_MEDIA: "false"
+    volumes:
+      - whatsapp-storages:/app/storages
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  # The linked WhatsApp session: deleting it unlinks the phone.
+  whatsapp-storages:

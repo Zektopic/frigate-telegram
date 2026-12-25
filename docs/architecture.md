@@ -21,11 +21,13 @@ flowchart TB
         subgraph compose["Docker Compose project"]
             bot["frigate-telegram<br/>Go, distroless, non-root"]
             redis[("Redis 7.4<br/>127.0.0.1 only")]
+            gowa["WhatsApp gateway<br/>optional, 127.0.0.1 only"]
         end
         ops["Scripts, dashboards"]
     end
     subgraph cloud["Internet"]
         tg["Telegram Bot API"]
+        wa["WhatsApp"]
     end
     user["Phone or desktop"]
 
@@ -33,6 +35,9 @@ flowchart TB
     bot -- "RESP" --> redis
     bot -- "HTTPS: alerts, long polling" --> tg
     tg <--> user
+    bot -- "HTTP, password" --> gowa
+    gowa -- "linked device" --> wa
+    wa --> user
     ops -. "HTTP, X-API-Key" .-> bot
 ```
 
@@ -134,6 +139,20 @@ out together as an album.
 While an event is queued or being sent, its ID is also kept in memory. A slow upload is therefore
 never picked up a second time by the next poll.
 
+### WhatsApp
+
+When WhatsApp is on, the same poll also feeds a second, independent path with its own filters, queue,
+worker and state. It adds limits, because an unofficial client that sends a lot risks a ban:
+
+```mermaid
+flowchart LR
+    poll["Polled events"] --> tgf["FRIGATE_ filters"] --> tgq[["Telegram queues"]] --> tg["Telegram"]
+    poll --> waf["WHATSAPP_ filters,<br/>maximum age"] --> waq[["WhatsApp queue"]] --> lim["Cooldown,<br/>hourly limit"] --> gw["Gateway"] --> wa["WhatsApp"]
+```
+
+A failure on one path never delays or repeats alerts on the other. They only share the pause state and
+the rule that one ffmpeg runs at a time.
+
 ## Which events are sent
 
 An event is queued only when every answer below is yes:
@@ -200,6 +219,7 @@ sent again.
 | Video upload fails | 3 attempts, then a message with the reason instead of the video |
 | Telegram unreachable | The event stays pending and is retried after 1 minute, then 2, 4 and so on up to 30. It stays visible as long as it is among the newest `FRIGATE_EVENT_LIMIT` events |
 | Telegram refuses a message for good | Not retried. Logged and reported in the chat |
+| WhatsApp gateway or phone offline | WhatsApp events wait up to `WHATSAPP_MAX_AGE`, reported in the Telegram chat after one minute. Telegram is not affected |
 | Redis unreachable | After 5 failures in a row a circuit breaker stops event processing, which prevents repeated alerts. It closes as soon as Redis answers |
 | Required setting missing | The process exits at startup and lists what is wrong |
 | `SIGTERM` or `SIGINT` | Loops stop, a shutdown message is sent. Interrupted events are not marked as sent, so they go out after the restart |
@@ -229,5 +249,6 @@ encrypted.
 | Send after the event ends | The complete clip, end time and final score are known |
 | Photo first, video later | The alert arrives at the next poll. Building and uploading the clip can take minutes |
 | One worker by default | Parallel clip exports slow Frigate down on small machines. A queue delays alerts instead of dropping clips |
+| Separate WhatsApp path | An unofficial service must not be able to break the reliable one |
 | Redis for state | Sent-event history expires on its own and survives restarts |
 | Settings re-read from the environment on every use | Kept from the original project. `config.New()` is cheap at this event rate |
