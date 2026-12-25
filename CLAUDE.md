@@ -10,7 +10,11 @@ frigate-telegram bridges [Frigate NVR](https://frigate.video/) and Telegram. It 
 main.go                           — entrypoint: loads config, starts loops
 internal/
   config/config.go                — env-var → Config struct (no files, no CLI flags)
-  frigate/frigate.go              — HTTP client for Frigate API + event filtering/sending
+  frigate/frigate.go              — HTTP client for Frigate API + event queue/sending
+  frigate/failures.go             — growing retry delay for events that could not be sent
+  frigate/whatsapp.go             — optional WhatsApp destination: limits, snapshot, clip conversion
+  whatsapp/client.go              — client for the GOWA gateway (unofficial WhatsApp API)
+  frigate/filter.go               — camera/label/zone filters and the startup lookback
   redis/redis.go                  — Redis client: stop/mute flags + event dedup TTL
   restapi/restapi.go              — Gin HTTP server: /api/v1/{ping,stop,resume,mute,unmute,status}
   telegram/telegram.go            — Telegram bot command handler (/ping, /stop, /resume, …)
@@ -32,8 +36,13 @@ internal/
 
 1. `GetEvents(ctx, FrigateURL, bot, SetBefore)` → HTTP GET Frigate `/api/events?...&include_thumbnails=0` (response capped at 32 MB)
 2. `ParseEvents(FrigateEvents, bot, WatchDog)` → filter by camera/label/zone, skip events that haven't ended `TIME_WAIT_SAVE` seconds ago, check Redis for duplicates, queue the rest
-3. `SendMessageEvent(ctx, event, bot)` (in a worker) → download media (thumbnail via HTTP, or base64 if the event has one; clip with retries; preview), build `MediaGroupConfig`, send via Telegram bot with retries
-4. Redis key `{EventID}` with TTL tracks seen events; `Finished` = skip
+3. `queueNextStep(event, conf)` → photo step (`SendEventPhoto`, own queue and worker) as soon as the event ended, then the video step (`SendMessageEvent` with the photo's message ID) after `TIME_WAIT_SAVE`. With `SEND_PHOTO_FIRST=false` or without a clip, `SendMessageEvent` sends everything at once
+4. Redis key `{EventID}` with TTL tracks progress: missing = new, `PhotoSent:<message id>` = video still to send, `Finished` = skip
+5. `sendFailed` → permanent rejections are marked `Finished`; anything else stays pending and is retried with a growing delay
+
+## Documentation
+
+User and contributor guides live in `docs/*.md`, next to the generated Swagger package. Update them, `.env.example` and the README together with any behaviour or setting change.
 
 ## Configuration
 
@@ -49,6 +58,9 @@ Key variables:
 | `FRIGATE_EXTERNAL_URL` | `http://localhost:5000` | External URL embedded in messages |
 | `REDIS_ADDR` | `localhost:6379` | |
 | `SLEEP_TIME` | `5` | Seconds between main-loop polls |
+| `FRIGATE_EVENT_LIMIT` | `100` | Newest events per poll; in-progress events count too |
+| `EVENT_BEFORE_SECONDS` | `0` | Frigate `before` filter on the *start* time: any value delays every alert |
+| `STARTUP_LOOKBACK_SECONDS` | `3600` | Events that ended longer before the start are ignored |
 | `TIME_WAIT_SAVE` | `30` | Seconds after an event ends before its clip is downloaded |
 | `EVENT_WORKERS` | `1` | Events sent concurrently |
 | `CLIP_RETRY_TIMEOUT` | `300` | Seconds to keep retrying a failed clip download |
@@ -97,11 +109,11 @@ docker compose -f docker-compose.dev.yml up -d
 
 4. **Media files go to `/tmp`** — the Docker Compose mounts a tmpfs there. Every file (thumbnail, clip, preview) is a unique `os.CreateTemp` file; never build a path from the event ID, which comes from Frigate's API. Files are cleaned up after sending.
 
-5. **Telegram media group limit** — clips > 50 MB are skipped (Telegram limit).
+5. **Telegram upload limit** — clips > 50 MB are re-encoded with ffmpeg (`fitClipToUploadLimit`). Only the amd64 image has ffmpeg; elsewhere such a clip is left out and the caption says why.
 
 6. **Event dedup** — events are tracked in Redis by their Frigate event ID. An event in `Finished` state is skipped. Events that are queued or being sent are tracked in memory (`queuedEvents`), so a slow send is never picked up twice. `InProgress` / `InWork` values are only written by older versions; `CheckEvent` still understands them.
 
-7. **Redis circuit breaker** — after 5 consecutive Redis failures, the circuit opens and event processing pauses until Redis recovers. This prevents event spam storms when Redis is down. Check `IsRedisHealthy()` before processing.
+7. **Redis circuit breaker** — after 5 consecutive Redis failures, the circuit opens and event processing pauses until Redis recovers. While it is open the main loop only reads the pause flag, so `flagSet` must count a missing key as a success. This prevents event spam storms when Redis is down. Check `IsRedisHealthy()` before processing.
 
 8. **Config validation** — `Config.Validate()` runs at startup and exits with clear errors if required fields (bot token, chat ID, Frigate URL) are missing. This prevents cryptic runtime panics.
 
@@ -110,6 +122,8 @@ docker compose -f docker-compose.dev.yml up -d
 10. **Graceful shutdown** — SIGINT/SIGTERM triggers context cancellation, cleanly stopping the main loop and NotifyEvents watchdog. A shutdown message is sent to Telegram. The loops' sleeps and the Frigate requests honour the context, so shutdown finishes within Docker's 10s stop timeout even with a long `SLEEP_TIME`.
 
 11. **Clip downloads** — Frigate builds `clip.mp4` from recording segments on request and streams it while ffmpeg runs, so a download can be slow or fail until the segments are saved. `SaveClip` retries for `CLIP_RETRY_TIMEOUT` seconds, each attempt with a `MEDIA_DOWNLOAD_TIMEOUT` timeout (the 60s API timeout is too short). Media goes to unique `os.CreateTemp` files. If the clip still can't be attached, the caption says why.
+
+12. **WhatsApp is separate from Telegram** — `whatsapp.go` uses the same events and queue code but its own Redis keys (`WhatsApp_` prefix), filters and limits. The limits exist because the unofficial gateway risks an account ban; don't remove them or send in parallel. `bot` is nil when `TELEGRAM_ENABLE=false`.
 
 ## Security
 
@@ -121,7 +135,7 @@ docker compose -f docker-compose.dev.yml up -d
 
 ## Production Deployment
 
-The production instance runs at `/home/manu/frigate-telegram` with:
+The production instance runs with:
 - Docker Compose with host networking
 - `.env` file with secrets (gitignored)
 - Redis data persisted at `/mnt/docker/redis/data`
