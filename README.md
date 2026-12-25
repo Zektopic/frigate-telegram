@@ -53,7 +53,6 @@ flowchart LR
     bot -- "alerts" --> tg["Telegram"]
     tg -- "commands" --> bot
     gowa --> wa["WhatsApp"]
-    admin["Scripts, dashboards"] -. "REST API (optional)" .-> bot
 ```
 
 What happens to an event:
