@@ -70,14 +70,18 @@ WHATSAPP_RECIPIENT=<see below>
 
 ### 2. Start it
 
-**Add WhatsApp to your existing instance.** Set `WHATSAPP_ENABLE=true` in `.env`, then:
+**Telegram and WhatsApp together (recommended).** Add this to `.env`, which also starts the gateway:
+
+```ini
+COMPOSE_PROFILES=whatsapp
+WHATSAPP_ENABLE=true
+```
 
 ```bash
-docker compose -f docker-compose.whatsapp.yml up -d gateway
 docker compose up -d --build
 ```
 
-**Or run a separate WhatsApp instance**, which leaves your Telegram instance untouched. It has its own
+**Or a separate WhatsApp instance**, which leaves a running Telegram instance untouched. It has its own
 Redis and no Telegram token:
 
 ```bash
@@ -94,7 +98,8 @@ docker compose -f docker-compose.whatsapp.yml up -d --build
 4. On the spare phone: *WhatsApp > Settings > Linked devices > Link a device*, and scan it. A code is
    valid for about 30 seconds.
 
-The bot notices within one poll and logs `WhatsApp account connected`.
+The bot notices within one poll and logs `WhatsApp account connected`. The link survives restarts and
+upgrades, because the session is stored in the `whatsapp-storages` volume.
 
 WhatsApp unlinks devices when the phone itself hasn't been online for a while, so keep the spare
 phone charged and connected from time to time.
@@ -105,11 +110,15 @@ phone charged and connected from time to time.
 
 | Recipient | Format | Example |
 |---|---|---|
-| Person | Number with country code | `+94771234567` |
+| Person | Number with country code | `+94XXXXXXXXX` |
 | Group | Group ID | `120363025246125486@g.us` |
 
 Use another number than the linked one, because WhatsApp doesn't notify you about your own messages.
-To find a group ID after linking:
+A wrong number is refused with `recipient is not on WhatsApp`, so check the country code and the
+number of digits first.
+
+**A group is often the better choice:** several people can get the alerts, and you change who gets them
+in WhatsApp instead of in `.env`. Create it with the linked number as a member, then find its ID:
 
 ```bash
 curl -s -u "frigate:$WHATSAPP_API_PASSWORD" -H "X-Device-Id: frigate" \
@@ -139,6 +148,8 @@ curl -s -u "frigate:$WHATSAPP_API_PASSWORD" -H "X-Device-Id: frigate" \
 The filters follow the [same rules](configuration.md#filters) as the `FRIGATE_` ones but are
 independent of them. `docker-compose.whatsapp.yml` also reads `WHATSAPP_GATEWAY_PORT` (default
 `3100`) and `WHATSAPP_FRIGATE_URL` (default `http://host.docker.internal:5000`).
+
+`docker-compose.yml` uses port 3100 and `FRIGATE_URL` for the gateway and the bot.
 
 `/stop` and `/resume` apply to Telegram and WhatsApp of the same instance. Mute only affects
 Telegram. A separate WhatsApp instance is paused by stopping its container.
@@ -170,11 +181,16 @@ alerts you can't miss.
 
 | Log message | Meaning |
 |---|---|
-| `WhatsApp alerts are waiting: no connected account` | The phone isn't linked, or was unlinked. [Link it](#3-link-the-phone) again |
-| `WhatsApp gateway not available: … connection refused` | The gateway isn't running, or `WHATSAPP_API_URL` is wrong. Normal for a moment at startup |
+| `WhatsApp is not ready yet: …` | Normal for up to a minute after a start |
+| `WhatsApp alerts are waiting: no connected account` | Not connected for over a minute: the phone isn't linked, or was unlinked. [Link it](#3-link-the-phone) again |
+| `WhatsApp gateway not available: … connection refused` | The gateway isn't running, or `WHATSAPP_API_URL` is wrong. The gateway stops at startup when `WHATSAPP_API_PASSWORD` is empty |
 | `gateway answered 401` | User or password differ between the bot and the gateway |
 | `gateway answered 429` | WhatsApp or the gateway limits sending. The alert is tried again later |
 | `Not sending event … to WhatsApp: …` | Cooldown or hourly limit, with the reason |
-| `WhatsApp refused event …` | The recipient is probably wrong |
+| `recipient is not on WhatsApp` | The number in `WHATSAPP_RECIPIENT` is wrong. Fix it soon: repeated attempts look like spam |
+| `WhatsApp refused event …` | WhatsApp or the gateway rejected this message. It is not tried again |
+
+**The dashboard refuses the connection from another computer.** It only listens on the server itself. Use
+the SSH tunnel from [step 3](#3-link-the-phone).
 
 If linking stops at a passkey request, continue in the gateway dashboard. It supports that step.

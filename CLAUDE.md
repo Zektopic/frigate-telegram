@@ -123,7 +123,7 @@ docker compose -f docker-compose.dev.yml up -d
 
 11. **Clip downloads** — Frigate builds `clip.mp4` from recording segments on request and streams it while ffmpeg runs, so a download can be slow or fail until the segments are saved. `SaveClip` retries for `CLIP_RETRY_TIMEOUT` seconds, each attempt with a `MEDIA_DOWNLOAD_TIMEOUT` timeout (the 60s API timeout is too short). Media goes to unique `os.CreateTemp` files. If the clip still can't be attached, the caption says why.
 
-12. **WhatsApp is separate from Telegram** — `whatsapp.go` uses the same events and queue code but its own Redis keys (`WhatsApp_` prefix), filters and limits. The limits exist because the unofficial gateway risks an account ban; don't remove them or send in parallel. `bot` is nil when `TELEGRAM_ENABLE=false`.
+12. **WhatsApp is separate from Telegram** — `whatsapp.go` uses the same events and queue code but its own Redis keys (`WhatsApp_` prefix), filters and limits. The limits exist because the unofficial gateway risks an account ban; don't remove them or send in parallel. `bot` is nil when `TELEGRAM_ENABLE=false`. The gateway runs from `docker-compose.yml` with `COMPOSE_PROFILES=whatsapp`; `docker-compose.whatsapp.yml` is a separate WhatsApp-only instance.
 
 ## Security
 

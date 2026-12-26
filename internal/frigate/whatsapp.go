@@ -23,6 +23,10 @@ import (
 // state, in Redis and in memory, so the two never influence each other.
 const whatsAppPrefix = "WhatsApp_"
 
+// whatsAppGracePeriod is how long the gateway may be unavailable before it is
+// reported as a problem.
+const whatsAppGracePeriod = time.Minute
+
 // whatsAppQueue has a single worker: alerts are sent one after another, which
 // also makes the cooldown and the hourly limit exact.
 var whatsAppQueue = make(chan eventJob, 100)
@@ -34,8 +38,9 @@ type WhatsApp struct {
 	client     *whatsapp.Client
 	recipients []string
 	bot        *tgbotapi.BotAPI // for problem reports, nil without Telegram
-	wasReady   bool
+	ready      bool
 	reported   bool
+	notReady   time.Time // since when, zero while ready
 }
 
 // NewWhatsApp returns the WhatsApp destination described by conf.
@@ -87,20 +92,31 @@ func (w *WhatsApp) QueueEvents(ctx context.Context, events EventsStruct) {
 	}
 }
 
-// checkReady reports whether an account is connected, and logs changes.
+// checkReady reports whether an account is connected, and logs changes. A
+// problem is only reported once it has lasted for whatsAppGracePeriod: after a
+// restart the gateway needs some seconds to connect.
 func (w *WhatsApp) checkReady(ctx context.Context) bool {
 	err := w.client.Ready(ctx)
 	if err == nil {
-		if !w.wasReady {
+		if !w.ready {
 			log.Info.Println("WhatsApp account connected")
 		}
-		w.wasReady, w.reported = true, false
+		w.ready, w.reported, w.notReady = true, false, time.Time{}
 		return true
 	}
-	if ctx.Err() != nil || w.reported {
+	if ctx.Err() != nil {
 		return false
 	}
-	w.wasReady, w.reported = false, true
+
+	w.ready = false
+	if w.notReady.IsZero() {
+		w.notReady = time.Now()
+		log.Info.Println("WhatsApp is not ready yet: " + err.Error())
+	}
+	if w.reported || time.Since(w.notReady) < whatsAppGracePeriod {
+		return false
+	}
+	w.reported = true
 	text := "WhatsApp gateway not available: " + err.Error()
 	if errors.Is(err, whatsapp.ErrNotReady) {
 		text = "WhatsApp alerts are waiting: no connected account. Open the gateway dashboard and link the phone."

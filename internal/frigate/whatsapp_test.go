@@ -195,6 +195,28 @@ func TestWhatsAppProblems(t *testing.T) {
 	}
 }
 
+func TestWhatsAppOutageIsReportedAfterAGracePeriod(t *testing.T) {
+	w, gateway := setupWhatsApp(t, "http://unused")
+	gateway.unlinked = true
+
+	w.poll()
+	w.poll()
+	if w.reported {
+		t.Error("the gateway needs a moment to connect after a restart, that is not a problem")
+	}
+	w.notReady = time.Now().Add(-whatsAppGracePeriod)
+	w.poll()
+	if !w.reported {
+		t.Error("a lasting outage should be reported")
+	}
+
+	gateway.unlinked = false
+	w.poll()
+	if w.reported || !w.ready || !w.notReady.IsZero() {
+		t.Error("recovery should reset the state")
+	}
+}
+
 func TestIsHEVC(t *testing.T) {
 	filler := strings.Repeat("x", 1<<20)
 	tests := map[string]bool{

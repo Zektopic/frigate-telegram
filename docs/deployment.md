@@ -58,8 +58,11 @@ docker compose up -d --build
 docker compose logs -f frigate-telegram
 ```
 
-Redis stores its data in `/mnt/docker/redis/data` on the host. Change the volume in
-`docker-compose.yml` if you want it elsewhere.
+Redis stores its data in `/mnt/docker/redis/data` on the host. Set `REDIS_DATA_DIR` in `.env` if you
+want it elsewhere.
+
+Keep changes that only apply to your server in a `docker-compose.override.yml`. Compose reads it
+automatically, and `git pull` then never conflicts with them.
 
 ## Topology
 
@@ -75,16 +78,21 @@ flowchart LR
     lan["Local network"]
     tg["api.telegram.org"]
 
+    gowa["WhatsApp gateway<br/>127.0.0.1:3100 (optional)"]
+    wa["WhatsApp"]
+
     bot --> frigate
     bot --> redis
     bot --- tmp
+    bot --> gowa --> wa
     redis --- data
     lan -. "X-API-Key" .-> bot
     bot -- "HTTPS" --> tg
 ```
 
 Both containers use host networking so that `localhost` means the same as it does for Frigate. If
-port 6379 is already taken, change it in the Redis `command`, its `healthcheck` and `REDIS_ADDR`.
+port 6379 is already taken, set `REDIS_PORT` in `.env`. With `COMPOSE_PROFILES=whatsapp` a third
+container runs the [WhatsApp gateway](whatsapp.md) on `127.0.0.1:3100`.
 
 ## ARM
 
