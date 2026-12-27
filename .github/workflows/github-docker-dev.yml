@@ -25,23 +25,22 @@ jobs:
         run: |
           SAFE_REF_NAME=$(echo "${{ github.ref_name }}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g')
           echo "SAFE_REF_NAME=${SAFE_REF_NAME}" >> $GITHUB_ENV
-      - name: Build image
-        id: docker-build
-        run: >-
-          docker build
-          -t $IMAGE_NAME
-          -t $REPOSITORY_URL/$IMAGE_NAME:${SAFE_REF_NAME}-amd64-${{ steps.vars.outputs.SHORT_COMMIT_ID }}
-          -t $REPOSITORY_URL/$IMAGE_NAME:${SAFE_REF_NAME}-amd64
-          -f docker/amd64/Dockerfile .
       - name: Docker Login
         uses: docker/login-action@v4
         with:
           registry: ${{ env.REPOSITORY_URL }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish Image
-        id: docker-push
-        run: docker push --all-tags $REPOSITORY_URL/$IMAGE_NAME
+      # Push straight from the build. Local tags are shared by every job on the
+      # runner machine, so two builds of the same name at once fail.
+      - name: Build image
+        id: docker-build
+        run: >-
+          docker buildx build
+          --platform linux/amd64
+          -t $REPOSITORY_URL/$IMAGE_NAME:${SAFE_REF_NAME}-amd64-${{ steps.vars.outputs.SHORT_COMMIT_ID }}
+          -t $REPOSITORY_URL/$IMAGE_NAME:${SAFE_REF_NAME}-amd64
+          -f docker/amd64/Dockerfile --push .
   build_arm32v6:
     name: "[arm32v6] Build & Push"
     runs-on: [self-hosted, manupa-hnx]
